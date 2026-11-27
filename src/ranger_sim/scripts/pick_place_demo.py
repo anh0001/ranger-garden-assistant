@@ -457,6 +457,8 @@ class PickPlaceDemo(Node):
     """Scripted base pose control + MoveIt arm waypoints + /grasp/set."""
 
     APPROACH_MODE = "sequential"  # the `mode` of the approach result line
+    # Wall-clock limit of one base leg; a subclass whose legs are slowed may raise it.
+    drive_timeout_sec = BASE_DRIVE_TIMEOUT_SEC
 
     def __init__(self, node_name: str = "pick_place_demo", **node_kwargs) -> None:
         super().__init__(node_name, **node_kwargs)
@@ -489,8 +491,6 @@ class PickPlaceDemo(Node):
         self.object_name = self.get_parameter("object_name").value
 
         self._approach_started: Optional[float] = None  # node clock at the end of the first leg
-        # Wall-clock limit of one base leg; a subclass whose legs are slowed may raise it.
-        self.drive_timeout_sec = BASE_DRIVE_TIMEOUT_SEC
         # Fed by this node's own spinning: every step that waits spins it.
         self._tf_buffer = Buffer()
         self._tf_listener = TransformListener(self._tf_buffer, self)
@@ -629,10 +629,15 @@ class PickPlaceDemo(Node):
             if at_pose(target, pose):
                 return True
             turning = base_turning(target, pose, turning)
+            command = base_command(target, pose, speed, turning)
+            self.leg_cycle(command)
             tw = Twist()
-            tw.linear.x, tw.linear.y, tw.angular.z = base_command(target, pose, speed, turning)
+            tw.linear.x, tw.linear.y, tw.angular.z = command
             self._cmd_vel.publish(tw)
         return False
+
+    def leg_cycle(self, command: Pose2D) -> None:
+        """Observe one control cycle of a scripted leg and its (vx, vy, wz); a no-op hook."""
 
     def _odom_fresh(self) -> bool:
         return self._odom_time is not None and time.time() - self._odom_time <= ODOM_STALE_SEC

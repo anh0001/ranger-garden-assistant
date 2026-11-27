@@ -5,6 +5,7 @@ SafetyRules is pure; the node is driven through its callbacks and timer
 with a fake clock and recording publishers (nothing spins).
 """
 
+import dataclasses
 import importlib.util
 import math
 from pathlib import Path
@@ -14,6 +15,7 @@ import pytest
 import rclpy
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry
+from sensor_msgs.msg import LaserScan
 from rclpy.parameter import Parameter
 from std_msgs.msg import Bool, Float64, String
 from std_srvs.srv import Trigger
@@ -236,6 +238,10 @@ class _Harness:
         node._gate_scale_pub = SimpleNamespace(publish=self.gate.append)
         node._limit_pub = SimpleNamespace(publish=self.limits.append)
         node._state_pub = SimpleNamespace(publish=self.states.append)
+        self.reasons = []
+        node._reason_pub = SimpleNamespace(publish=self.reasons.append)
+        self.scan_states = []
+        node._scan_state_pub = SimpleNamespace(publish=self.scan_states.append)
         self.client = _GovernClient()
         node._govern_client = self.client
 
@@ -288,6 +294,7 @@ def make_node():
     nodes = []
 
     def make(**params):
+        params.setdefault("scan_check", "off")  # Stage 0's node; the scan tests ask for it
         overrides = [Parameter(name, value=value) for name, value in params.items()]
         nodes.append(safety.HandoverSafety(parameter_overrides=overrides))
         return _Harness(nodes[-1])
@@ -486,3 +493,234 @@ def test_an_ungoverned_gate_keeps_the_scale_at_zero(make_node):
 
     assert sim.mpc[-1].data == 0.0
     assert sim.state == "STOP: gate not governed"
+
+
+# ---- Stage 0.5: the reason of every zero ----------------------------------------------------
+
+
+def test_the_scale_reason_names_a_quiet_decision_maker_that_the_state_does_not(make_node):
+    sim = make_node()
+    sim.tick()
+    assert (sim.reasons[-1].data, sim.state) == ("", "OK")
+
+    sim.clock[0] = round(sim.clock[0] + 0.6, 6)  # no request: older than its timeout
+    sim.person()
+    sim.odom()
+    sim.node._tick()
+
+    assert sim.reasons[-1].data == safety.REASON_REQUEST
+    assert sim.state == "OK" and sim.mpc[-1].data == 0.0
+    assert any(safety.REASON_REQUEST in line for line in sim.log.infos)
+
+
+def test_the_scale_reason_is_published_on_change_only_and_names_stops_too(make_node):
+    sim = make_node()
+    sim.tick()
+    sim.tick()
+    assert len(sim.reasons) == 1
+
+    sim.clock[0] = round(sim.clock[0] + 0.05, 6)
+    sim.person()
+    sim.odom(CLOSE)
+    sim.request(1.0)
+    sim.node._tick()
+
+    assert sim.reasons[-1].data == safety.REASON_DISTANCE
+    assert len(sim.reasons) == 2
+
+
+# ---- Stage 0.5, Task 3: the scan check -------------------------------------------------------
+
+scan_mod = safety.scan
+OPEN = dataclasses.replace(scan_mod.default_scan_config(), blind_half_angle=0.05)
+LAP = [(0.78, -0.70), (0.86, -0.70), (0.94, -0.70)]  # inside the capsule, clear of the chair
+STRANGERS = [(0.10, -0.25), (0.18, -0.25), (0.26, -0.25)]  # 0.5 m off the capsule, in the zone
+NEAR = [core.from_frame(CLEAR, (0.45, 0.10))]  # 0.06 m off the front edge, 12 deg off axis
+
+
+def _scan_of(points, base=CLEAR):
+    """Return a 1-degree scan from `base` with a return at each odom point (nearest beam)."""
+    increment = 2.0 * math.pi / 360
+    ranges = [math.inf] * 360
+    for point in points:
+        local = core.to_frame(base, point)
+        beam = round((math.atan2(local[1], local[0]) + math.pi) / increment) % 360
+        ranges[beam] = min(ranges[beam], math.hypot(*local))
+    return scan_mod.Scan(tuple(ranges), -math.pi, increment, 0.15, 20.0)
+
+
+def _scanning(mode="enforce", scan_cfg=OPEN, now=10.0):
+    rules = safety.SafetyRules(CFG, request_timeout=0.5, take_fresh_sec=1.0, scan_mode=mode,
+                               scan_cfg=scan_cfg)
+    rules.update_person(_person(now), now)
+    _robot(rules, now)
+    rules.update_request(1.0, now)
+    return rules
+
+
+def _feed(rules, points, t, person_x=PERSON_XY[0]):
+    """Fresh person, robot, request and one scan of `points` at t; the final scale."""
+    rules.update_person(_person(t, x=person_x), t)
+    _robot(rules, t)
+    rules.update_request(1.0, t)
+    rules.update_scan(_scan_of(points), t)
+    return rules.final_scale(t)
+
+
+@pytest.mark.parametrize("points, reason", [
+    (LAP + NEAR, scan_mod.REASON_NEAR),
+    (LAP + STRANGERS, scan_mod.REASON_STRANGER),
+])
+def test_each_stopping_scan_rule_alone_stops_after_two_scans_not_one(points, reason):
+    rules = _scanning()
+
+    assert _feed(rules, points, 10.0) == (1.0, "")
+    assert _feed(rules, points, 10.07) == (0.0, reason)
+
+
+def test_the_lap_agrees():
+    rules = _scanning()
+    _feed(rules, LAP, 10.0)
+
+    assert _feed(rules, LAP, 10.07) == (1.0, "")
+    assert rules.scan_state(10.07) == scan_mod.AGREE
+
+
+def test_observe_never_limits_but_says_what_it_sees():
+    rules = _scanning("observe")
+    _feed(rules, LAP + NEAR, 10.0)
+
+    assert _feed(rules, LAP + NEAR, 10.07) == (1.0, "")
+    assert rules.scan_state(10.07) == scan_mod.MISMATCH + scan_mod.REASON_NEAR
+
+
+def test_off_has_no_scan_state_and_ignores_scans():
+    rules = _scanning("off")
+
+    assert _feed(rules, NEAR, 10.0) == (1.0, "") and _feed(rules, NEAR, 10.07) == (1.0, "")
+    assert rules.scan_state(10.07) == scan_mod.OFF
+
+
+def test_a_stale_scan_stops_in_enforce():
+    rules = _scanning()
+    assert rules.final_scale(10.0) == (0.0, scan_mod.REASON_STALE)  # none yet
+    _feed(rules, LAP, 10.0)
+    _feed(rules, LAP, 10.07)
+
+    rules.update_person(_person(10.7), 10.7)
+    _robot(rules, 10.7)
+    rules.update_request(1.0, 10.7)
+
+    assert rules.final_scale(10.7) == (0.0, scan_mod.REASON_STALE)
+
+
+def _jumped(rules, start=10.0):
+    """Agree, then a 0.2 m jump of the measured body at start + 0.05."""
+    _feed(rules, LAP, start - 0.07)
+    _feed(rules, LAP, start)
+    return _feed(rules, LAP, start + 0.05, person_x=PERSON_XY[0] + 0.2)
+
+
+def test_a_jump_holds_until_the_scan_agrees_again():
+    rules = _scanning()
+    assert _jumped(rules) == (0.0, safety.REASON_JUMP)
+
+    assert _feed(rules, LAP, 11.0, PERSON_XY[0] + 0.2) == (0.0, safety.REASON_JUMP)
+    assert _feed(rules, LAP, 11.07, PERSON_XY[0] + 0.2) == (1.0, "")
+
+
+def test_a_jump_does_not_release_without_agreement():
+    rules = _scanning()
+    _jumped(rules)
+
+    for t in (11.0, 11.07, 11.13, 12.0, 12.07):
+        assert _feed(rules, [], t, PERSON_XY[0] + 0.2)[1] == safety.REASON_JUMP
+
+
+def test_a_blind_scan_never_releases_a_jump():
+    sector = dataclasses.replace(OPEN, blind_half_angle=0.45)
+    rules = _scanning(scan_cfg=sector)  # the lap is straight ahead, inside the sector
+    _feed(rules, LAP, 9.93)
+    _feed(rules, LAP, 10.0)
+    _feed(rules, LAP, 10.05, PERSON_XY[0] + 0.2)
+
+    for t in (11.07, 11.13, 12.0, 12.07):
+        assert _feed(rules, LAP, t, PERSON_XY[0] + 0.2)[1] == safety.REASON_JUMP
+    assert rules.scan_state(12.07) == scan_mod.BLIND
+
+
+def _laser(points, frame="nav_scan_link"):
+    built = _scan_of(points)
+    msg = LaserScan()
+    msg.header.frame_id = frame
+    msg.angle_min, msg.angle_increment = built.angle_min, built.angle_increment
+    msg.range_min, msg.range_max = built.range_min, built.range_max
+    msg.ranges = [float(r) for r in built.ranges]
+    return msg
+
+
+def test_the_node_publishes_the_scan_state_on_change(make_node):
+    sim = make_node(scan_check="observe", scan_blind_half_angle=0.05)
+    for _ in range(3):
+        sim.tick()
+        sim.node._on_scan(_laser(NEAR + LAP))
+
+    sim.tick()
+
+    states = [m.data for m in sim.scan_states]
+    assert states[-1] == scan_mod.MISMATCH + scan_mod.REASON_NEAR
+    assert len(states) == len(set(states))  # on change only
+    assert sim.mpc[-1].data == 1.0  # observe never limits
+
+
+def test_the_node_drops_a_scan_in_another_frame_and_warns_once(make_node):
+    sim = make_node(scan_check="enforce", scan_blind_half_angle=0.05)
+    sim.tick()
+    for _ in range(3):
+        sim.node._on_scan(_laser(LAP, frame="lidar_link"))
+    sim.tick()
+
+    assert sim.mpc[-1].data == 0.0 and sim.state == "STOP: " + scan_mod.REASON_STALE
+    assert len([w for w in sim.log.warnings if "lidar_link" in w]) == 1
+
+
+def test_scan_check_off_does_not_subscribe(make_node):
+    sim = make_node(scan_check="off")
+    topics = {name for name, _ in sim.node.get_subscriber_names_and_types_by_node(
+        sim.node.get_name(), sim.node.get_namespace())}
+
+    assert "/scan" not in topics
+    enforcing = make_node(scan_check="enforce")
+    topics = {name for name, _ in enforcing.node.get_subscriber_names_and_types_by_node(
+        enforcing.node.get_name(), enforcing.node.get_namespace())}
+    assert "/scan" in topics
+
+
+@pytest.mark.parametrize("name, value", [("scan_check", "sometimes"), ("scan_confirm", 0),
+                                         ("scan_range", 0.0)])
+def test_bad_scan_parameters_fail_at_start(make_node, name, value):
+    with pytest.raises(ValueError, match=name):
+        make_node(**{name: value})
+
+
+def test_a_missing_person_does_not_stop_the_base():
+    rules = _scanning()
+
+    for t in (10.0, 10.07, 10.13):
+        assert _feed(rules, [], t) == (1.0, "")
+    assert rules.scan_state(10.13) == scan_mod.MISMATCH + scan_mod.REASON_MISSING
+
+
+def test_an_unsure_or_stale_scan_never_releases_a_jump():
+    rules = _scanning()
+    _jumped(rules)
+    _feed(rules, [], 10.5, PERSON_XY[0] + 0.2)  # a scan without the person: the run restarts
+
+    # One agreeing scan after the hold: UNSURE (not yet confirmed), no release.
+    assert _feed(rules, LAP, 11.1, PERSON_XY[0] + 0.2)[1] == safety.REASON_JUMP
+    assert rules.scan_state(11.1) == scan_mod.UNSURE
+    # No scan for longer than its timeout: STALE, no release either.
+    rules.update_person(_person(11.8, x=PERSON_XY[0] + 0.2), 11.8)
+    _robot(rules, 11.8)
+    rules.update_request(1.0, 11.8)
+    assert rules.final_scale(11.8)[1] == safety.REASON_JUMP

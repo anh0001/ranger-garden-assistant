@@ -6,7 +6,8 @@
   the floor under the torso axis, +x = the facing. Visual only: no collision
   (contact with the robot is measured from ground truth, not simulated) and no
   sensor. Torso cylinder r 0.17 m from the seat (0.435 m) to 1.00 m, head
-  sphere r 0.10 m at 1.20 m, thighs a box 0.45 m long along +x at seat height.
+  sphere r 0.10 m at 1.20 m, thighs a box 0.45 m long along +x at seat height,
+  a lap box over them (Stage 0.5, for the 2D scan).
 -->
 <sdf version="1.8">
   <model name="person_proxy">
@@ -23,6 +24,17 @@
       <visual name="head">
         <pose>0 0 1.20 0 0 0</pose>
         <geometry><sphere><radius>0.10</radius></sphere></geometry>
+        <material>
+          <ambient>0.9 0.75 0.6 1</ambient>
+          <diffuse>0.9 0.75 0.6 1</diffuse>
+        </material>
+      </visual>
+      <!-- Stage 0.5: forearms and hands on the lap, x 0.17-0.45 ahead of the torso
+           axis, z 0.535-0.70: puts the legs of the capsule into the 2D scan's plane
+           (z 0.62), in front of the armrests. Visual only, like the rest. -->
+      <visual name="lap">
+        <pose>0.31 0 0.6175 0 0 0</pose>
+        <geometry><box><size>0.28 0.32 0.165</size></box></geometry>
         <material>
           <ambient>0.9 0.75 0.6 1</ambient>
           <diffuse>0.9 0.75 0.6 1</diffuse>

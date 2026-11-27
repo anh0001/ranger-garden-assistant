@@ -34,6 +34,8 @@ DEFAULTS = {
     "use_nav": "false", "person_x": "0.504", "person_y": "-0.858", "facing_yaw": "0.0",
     "hand_side": "left", "hand_extends": "true", "reaction_delay": "[0.5, 1.0]", "seed": "0",
     "facing_change": "0.0", "episode_id": "0", "results_file": "",
+    "rule_version": "1", "scan_check": "enforce", "fault_phase": "", "repetition": "0",
+    "attempt": "0",
 }
 
 
@@ -204,3 +206,28 @@ def test_every_key_of_the_yaml_is_declared_by_its_node(ros, script, class_name):
             assert node.get_parameter(key).value == value, key
     finally:
         node.destroy_node()
+
+
+def test_the_stage_0_5_arguments_reach_their_nodes_typed():
+    entities = _entities()
+    context = _context(**{**_defaults(entities), "rule_version": "2", "scan_check": "observe",
+                          "fault_phase": "APPROACH", "repetition": "2", "attempt": "1"})
+
+    person, _ = _evaluated(_node(entities, "person_proxy.py"), context)
+    safety, _ = _evaluated(_node(entities, "handover_safety.py"), context)
+    baseline, _ = _evaluated(_node(entities, "handover_baseline.py"), context)
+    recorder, _ = _evaluated(_node(entities, "handover_recorder.py"), context)
+
+    assert person["fault_phase"] == "APPROACH" and recorder["fault_phase"] == "APPROACH"
+    assert safety["scan_check"] == "observe" and recorder["scan_check"] == "observe"
+    assert baseline["rule_version"] == 2 and recorder["rule_version"] == 2
+    assert (recorder["repetition"], recorder["attempt"]) == (2, 1)
+
+
+@pytest.mark.parametrize("name, choices", [("rule_version", ["1", "2"]),
+                                           ("scan_check", ["off", "observe", "enforce"])])
+def test_the_choice_arguments(name, choices):
+    argument = next(e for e in _entities()
+                    if isinstance(e, DeclareLaunchArgument) and e.name == name)
+
+    assert argument.choices == choices

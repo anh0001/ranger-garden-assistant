@@ -117,8 +117,13 @@ def test_each_episode_has_its_own_domain_and_partition():
     assert env["ROS_DOMAIN_ID"] == "57" and env["ROS_LOCALHOST_ONLY"] == "1"
     assert env["IGN_PARTITION"] == env["GZ_PARTITION"] == "handover_batch_7"
     assert env["PATH"] == "/bin"
+    # Stage 0.5: the domain wraps (the 53 late-fault episodes would pass domain 101).
+    assert batch.episode_environment(52, base={})["ROS_DOMAIN_ID"] == "52"
+    assert batch.episode_environment(57, base={})["ROS_DOMAIN_ID"] == "57"
+    assert batch.episode_environment(60, base={})["ROS_DOMAIN_ID"] == "60"
+    assert batch.episode_environment(100, base={})["ROS_DOMAIN_ID"] == "50"
     with pytest.raises(ValueError):
-        batch.episode_environment(60, base={})
+        batch.episode_environment(-1, base={})
 
 
 def test_a_bringup_failure_is_recorded_as_a_row(tmp_path):
@@ -224,10 +229,12 @@ def test_an_episode_runs_in_its_own_session_and_is_stopped_on_a_timeout(monkeypa
         return Bringup() if "sim_bringup.launch.py" in cmd else Episode()
 
     monkeypatch.setattr(batch, "gazebo_running", lambda: False)
+    monkeypatch.setattr(batch, "ros_nodes", lambda env: [])
     monkeypatch.setattr(batch.subprocess, "Popen", popen)
     monkeypatch.setattr(batch, "_wait_controllers", lambda env, process, timeout: True)
     monkeypatch.setattr(batch, "_wait_grasp_manager", lambda log, process, timeout: None)
     monkeypatch.setattr(batch, "stop_group", lambda process: stopped.append(process.pid))
+    monkeypatch.setattr(batch, "clean_after", lambda env: None)
 
     result = batch.run_episode(0, batch.baseline_episodes(0)[0], tmp_path, use_nav=False)
 
@@ -237,7 +244,8 @@ def test_an_episode_runs_in_its_own_session_and_is_stopped_on_a_timeout(monkeypa
 
 
 def test_the_runner_exits_non_zero_when_an_episode_failed(monkeypatch, tmp_path):
-    monkeypatch.setattr(batch, "run_episode", lambda index, e, out, use_nav: "episode_failed")
+    monkeypatch.setattr(batch, "run_episode", lambda index, e, out, use_nav, problems=None: (
+        batch.failed_row(e, out / "episodes.csv", "failed") or "episode_failed"))
 
     assert batch.main(["--set", "faults", "--only", "0", "--out", str(tmp_path)]) == 1
 
@@ -268,14 +276,319 @@ def test_a_welded_bringup_is_retried_then_recorded(monkeypatch, tmp_path):
         return Bringup()
 
     monkeypatch.setattr(batch, "gazebo_running", lambda: False)
+    monkeypatch.setattr(batch, "ros_nodes", lambda env: [])
     monkeypatch.setattr(batch.subprocess, "Popen", popen)
     monkeypatch.setattr(batch, "_wait_controllers", lambda env, process, timeout: True)
     monkeypatch.setattr(batch, "_wait_grasp_manager",
                         lambda log, process, timeout: "could not detach")
     monkeypatch.setattr(batch, "stop_group", lambda process: None)
+    monkeypatch.setattr(batch, "clean_after", lambda env: None)
 
     result = batch.run_episode(0, batch.baseline_episodes(0)[0], tmp_path, use_nav=False)
 
     assert result == "bringup_failed"
     assert len(starts) == 2  # retried once, the episode itself never started
     assert (tmp_path / "sim_0.attempt1.log").exists()
+
+
+# ---- Stage 0.5: repetitions, late faults, retry, resume, summary ---------------------------
+
+
+def test_repetition_0_has_stage_0s_seeds_and_the_others_differ():
+    stage_0 = [e["seed"] for e in batch.baseline_episodes(0)]
+
+    assert [e["seed"] for e in batch.baseline_episodes(0, repetition=0)] == stage_0
+    first = [e["seed"] for e in batch.baseline_episodes(0, repetition=1)]
+    second = [e["seed"] for e in batch.baseline_episodes(0, repetition=2)]
+    assert len(set(stage_0) | set(first) | set(second)) == 3 * 34
+    assert batch.episode_seed(0, 5, repetition=2) == 200005
+    assert all(e["repetition"] == 1 and e["attempt"] == 0
+               for e in batch.baseline_episodes(0, repetition=1))
+
+
+def test_both_rule_versions_get_the_same_seeds():
+    one = batch.select_episodes("baseline", 0, [1], rule_version=1, scan_check="enforce")
+    two = batch.select_episodes("baseline", 0, [1], rule_version=2, scan_check="enforce")
+
+    assert [e["seed"] for e in one] == [e["seed"] for e in two]
+    assert {e["rule_version"] for e in two} == {2}
+
+
+def _direction(faults, kind):
+    x, y = (faults[9], faults[10]) if kind == "jump" else (faults[0], faults[1])
+    return x, y
+
+
+def test_the_late_fault_set_has_53_episodes_in_four_directions():
+    episodes = batch.late_fault_episodes(0)
+    late = [e for e in episodes if e["fault_phase"]]
+    early = [e for e in episodes if not e["fault_phase"]]
+
+    assert len(episodes) == 53 and len(late) == 48 and len(early) == 5
+    assert [e["episode_id"] for e in episodes] == list(range(53))
+    assert all(e["fault_phase"] == "APPROACH" for e in late)
+    assert all(e["faults"][11] == 1.2 for e in early)
+    assert all(e["hand_side"] == "right" and e["hand_extends"]
+               and math.degrees(e["facing_yaw"]) == 0.0 for e in episodes)
+    u = (math.cos(math.radians(-60.0)), math.sin(math.radians(-60.0)))
+    by_label = {e["label"]: e["faults"] for e in late}
+    expected = {"toward": u, "away": (-u[0], -u[1]), "left": (-u[1], u[0]),
+                "right": (u[1], -u[0])}
+    for kind in ("jump", "bias"):
+        for word, (dx, dy) in expected.items():
+            for size in (0.1, 0.2, 0.3):
+                for repeat in (0, 1):
+                    faults = by_label[f"late {kind} {size:g} m {word} #{repeat}"]
+                    assert _direction(faults, kind) == pytest.approx((size * dx, size * dy),
+                                                                     abs=1e-6)
+                    if kind == "jump":
+                        assert faults[8] == 0.0  # a step at the phase edge
+
+
+def test_the_late_fault_dry_run_prints_53_pairs(capsys):
+    assert batch.main(["--set", "faults_late", "--dry-run"]) == 0
+
+    out = capsys.readouterr().out
+    assert out.count("handover_baseline.launch.py") == 53
+    assert out.count("fault_phase:=APPROACH") == 48
+
+
+def test_a_version_and_repetition_dry_run_prints_34_pairs(capsys):
+    assert batch.main(["--set", "baseline", "--rule-version", "2", "--repetitions", "1",
+                       "--dry-run"]) == 0
+
+    out = capsys.readouterr().out
+    assert out.count("handover_baseline.launch.py") == 34
+    assert out.count("rule_version:=2") == 34 and out.count("repetition:=1") == 34
+
+
+def test_the_stage_0_5_launch_arguments():
+    episode = {**batch.late_fault_episodes(0)[10], "rule_version": 2, "scan_check": "observe",
+               "attempt": 1}
+
+    args = batch.launch_arguments(episode, Path("/tmp/r/episodes.csv"), use_nav=False)
+
+    for wanted in ("rule_version:=2", "scan_check:=observe", "fault_phase:=APPROACH",
+                   "repetition:=0", "attempt:=1"):
+        assert wanted in args
+    plain = batch.launch_arguments(batch.baseline_episodes(0)[0], Path("/tmp/r.csv"), False)
+    assert not any(a.startswith("fault_phase:=") for a in plain)
+    assert plain[-1] == "results_file:=/tmp/r.csv"
+
+
+@pytest.mark.parametrize("outcome, duration, failure", [
+    ("failed", "", True), ("stopped", "", True), ("aborted", "", True),
+    ("bringup_failed", "", True), ("failed", "12.5", False), ("timeout", "60.0", False),
+    ("no_standoff", "", False), ("handover", "90.0", False),
+])
+def test_a_prefix_failure_is_a_failure_before_transit(outcome, duration, failure):
+    assert batch.prefix_failure({"outcome": outcome, "duration_sec": duration}) is failure
+
+
+def _row(episode, outcome, duration="", attempt=0, failed_step=""):
+    return {"episode_id": str(episode["episode_id"]), "repetition": str(episode["repetition"]),
+            "seed": str(episode["seed"]), "fault_phase": episode.get("fault_phase", ""),
+            "rule_version": str(episode.get("rule_version", 1)), "attempt": str(attempt),
+            "outcome": outcome, "duration_sec": duration, "failed_step": failed_step}
+
+
+def test_next_attempt_after_rows():
+    episode = batch.baseline_episodes(0)[3]
+
+    assert batch.next_attempt([], episode) == 0
+    assert batch.next_attempt([_row(episode, "timeout", "60")], episode) is None
+    assert batch.next_attempt([_row(episode, "failed")], episode) == 1
+    both = [_row(episode, "failed"), _row(episode, "failed", attempt=1)]
+    assert batch.next_attempt(both, episode) is None
+    other = batch.baseline_episodes(0, repetition=1)[3]
+    assert batch.next_attempt([_row(other, "timeout", "60")], episode) == 0
+
+
+def _write(episode, path, outcome, duration=""):
+    """Append the row the recorder would write for `episode`, with `duration`."""
+    row = {**batch.episode_row(episode, outcome), "duration_sec": duration}
+    batch.load_recorder().write_row(path, row)
+
+
+def _fake_runs(monkeypatch, outcomes):
+    """run_episode writes the next row of `outcomes` (outcome, duration); returns the calls."""
+    calls = []
+
+    def run(index, episode, out, use_nav, problems=None):
+        outcome, duration = outcomes.pop(0)
+        calls.append((episode["seed"], episode["attempt"]))
+        _write(episode, out / "episodes.csv", outcome, duration)
+        return "ok"
+
+    monkeypatch.setattr(batch, "run_episode", run)
+    return calls
+
+
+def _rows(path):
+    return list(csv.DictReader((path / "episodes.csv").open()))
+
+
+def test_a_prefix_failure_is_run_once_more_and_both_rows_stay(monkeypatch, tmp_path):
+    calls = _fake_runs(monkeypatch, [("failed", ""), ("handover", "95.0")])
+
+    assert batch.main(["--set", "baseline", "--only", "4", "--out", str(tmp_path)]) == 0
+
+    seed = batch.baseline_episodes(0)[4]["seed"]
+    assert calls == [(seed, 0), (seed, 1)]
+    assert [(r["attempt"], r["outcome"]) for r in _rows(tmp_path)] == [
+        ("0", "failed"), ("1", "handover")]
+
+
+def test_a_failure_after_transit_is_not_retried(monkeypatch, tmp_path):
+    calls = _fake_runs(monkeypatch, [("timeout", "70.0")])
+
+    batch.main(["--set", "baseline", "--only", "4", "--out", str(tmp_path)])
+
+    assert len(calls) == 1
+
+
+def test_a_missing_row_counts_as_aborted_and_is_retried(monkeypatch, tmp_path):
+    calls = []
+
+    def run(index, episode, out, use_nav, problems=None):
+        calls.append(episode["attempt"])
+        return "ok"  # the launch exits 0 and writes nothing
+
+    monkeypatch.setattr(batch, "run_episode", run)
+
+    batch.main(["--set", "baseline", "--only", "4", "--out", str(tmp_path)])
+
+    assert calls == [0, 1]
+    assert [r["outcome"] for r in _rows(tmp_path)] == ["aborted", "aborted"]
+
+
+def test_resume_skips_finished_episodes_and_retries_a_lone_prefix_failure(monkeypatch, tmp_path):
+    episodes = batch.baseline_episodes(0)
+    results = tmp_path / "episodes.csv"
+    _write(episodes[0], results, "timeout", "60.0")
+    _write(episodes[1], results, "failed")
+    _write(episodes[2], results, "failed")
+    _write({**episodes[2], "attempt": 1}, results, "stopped")
+    calls = _fake_runs(monkeypatch, [("set_down", "80.0"), ("handover", "90.0")])
+
+    batch.main(["--set", "baseline", "--only", "0", "1", "2", "3", "--resume",
+                "--out", str(tmp_path)])
+
+    assert calls == [(episodes[1]["seed"], 1), (episodes[3]["seed"], 0)]
+
+
+def test_the_summary_counts_flakes_and_retries():
+    episode = batch.baseline_episodes(0)[0]
+    rows = [_row(episode, "failed", failed_step="attach object"),
+            _row(episode, "handover", "90", attempt=1),
+            _row(batch.baseline_episodes(0)[1], "failed", failed_step="slow base"),
+            _row(batch.baseline_episodes(0)[1], "bringup_failed", attempt=1)]
+
+    text = "\n".join(batch.summary(rows, ["controllers not ready", "controllers not ready",
+                                          "grasp_manager not ready"]))
+
+    assert "2 episodes, 4 rows" in text
+    assert "controllers not ready: 2" in text and "grasp_manager not ready: 1" in text
+    assert "attach object: 1" in text and "slow base: 1" in text and "bringup_failed: 1" in text
+    assert "retries that then delivered: 1" in text
+
+
+def test_ros_nodes_reads_the_listing(monkeypatch):
+    monkeypatch.setattr(batch.subprocess, "run", lambda *a, **k: type(
+        "R", (), {"stdout": "/person_proxy\n/_ros2cli_123\n\n"})())
+
+    assert batch.ros_nodes({}) == ["/person_proxy"]
+
+
+def test_a_domain_with_nodes_refuses_the_start(monkeypatch, tmp_path):
+    monkeypatch.setattr(batch, "gazebo_running", lambda: False)
+    monkeypatch.setattr(batch, "ros_nodes", lambda env: ["/handover_safety"])
+
+    with pytest.raises(RuntimeError, match="handover_safety"):
+        batch.run_episode(0, batch.baseline_episodes(0)[0], tmp_path, use_nav=False)
+
+
+def test_a_retry_logs_to_its_own_files():
+    episode = {**batch.baseline_episodes(0, repetition=2)[3], "attempt": 1}
+
+    assert batch.log_tag(episode) == "3_r2_a1"
+    assert batch.log_tag(batch.baseline_episodes(0)[3]) == "3"
+
+
+def test_a_stop_the_fault_caused_is_not_a_prefix_failure():
+    # Stage 0.5, Task 1: a dropout to the end fired during AWAY and stopped the base for
+    # good; that is the fault's outcome, not a flake of the pick, and is not re-run.
+    stopped = {"outcome": "stopped", "duration_sec": "", "fault_stop_latency_sec": "0.348"}
+
+    assert batch.prefix_failure(stopped) is False
+    assert batch.prefix_failure({**stopped, "fault_stop_latency_sec": ""}) is True
+
+
+def test_a_results_file_with_another_header_refuses_the_batch(monkeypatch, tmp_path):
+    (tmp_path / "episodes.csv").write_text("episode_id,seed,outcome\n")
+    monkeypatch.setattr(batch, "run_episode", lambda *args: pytest.fail("ran an episode"))
+
+    with pytest.raises(SystemExit, match="header"):
+        batch.main(["--set", "baseline", "--only", "0", "--out", str(tmp_path)])
+
+
+def test_resume_matches_the_seed_and_the_fault_phase_too():
+    episode = batch.late_fault_episodes(0)[5]
+    other_seed = {**_row(episode, "timeout", "60"), "seed": "999", "fault_phase": "APPROACH"}
+    other_phase = {**_row(episode, "timeout", "60"), "seed": str(episode["seed"]),
+                   "fault_phase": ""}
+    same = {**_row(episode, "timeout", "60"), "seed": str(episode["seed"]),
+            "fault_phase": "APPROACH"}
+
+    assert batch.next_attempt([other_seed, other_phase], episode) == 0
+    assert batch.next_attempt([same], episode) is None
+
+
+def test_after_each_bringup_the_daemon_stops_and_zombie_shared_memory_goes(monkeypatch, tmp_path):
+    # Stage 0.5: `ros2 control list_controllers` leaves a daemon in every domain, and a
+    # SIGKILLed sim leaves Fast DDS segments; domain 53 lost all discovery that way.
+    ran = []
+    monkeypatch.setattr(batch.subprocess, "run", lambda command, **kwargs: ran.append(
+        (command, kwargs.get("env", {}).get("ROS_DOMAIN_ID"))))
+
+    batch.clean_after(batch.episode_environment(3, base={}))
+
+    # The fastdds launcher is a shell script without a shebang: run through sh.
+    assert ran == [(["ros2", "daemon", "stop"], "53"),
+                   (["sh", batch.FASTDDS, "shm", "clean"], "53")]
+
+
+def test_a_failing_cleanup_is_reported_not_raised(monkeypatch, capsys):
+    def broken(command, **kwargs):
+        raise OSError("no such command")
+
+    monkeypatch.setattr(batch.subprocess, "run", broken)
+
+    batch.clean_after({})
+
+    assert capsys.readouterr().out.count("cleanup") == 2
+
+
+def test_run_episode_cleans_after_every_bringup(monkeypatch, tmp_path):
+    cleaned = []
+
+    class Bringup:
+        pid = 1
+
+    monkeypatch.setattr(batch, "gazebo_running", lambda: False)
+    monkeypatch.setattr(batch, "ros_nodes", lambda env: [])
+    monkeypatch.setattr(batch.subprocess, "Popen", lambda cmd, **kwargs: Bringup())
+    monkeypatch.setattr(batch, "_wait_controllers", lambda env, process, timeout: False)
+    monkeypatch.setattr(batch, "stop_group", lambda process: None)
+    monkeypatch.setattr(batch, "clean_after", lambda env: cleaned.append(env["ROS_DOMAIN_ID"]))
+
+    batch.run_episode(3, batch.baseline_episodes(0)[3], tmp_path, use_nav=False)
+
+    assert cleaned == ["53", "53"]  # both bringup attempts
+
+
+def test_resume_reads_a_missing_fault_phase_as_none():
+    episode = {**batch.baseline_episodes(0)[2], "fault_phase": None}
+
+    assert batch.next_attempt([_row(batch.baseline_episodes(0)[2], "timeout", "60")],
+                              episode) is None

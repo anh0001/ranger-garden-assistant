@@ -16,9 +16,11 @@ are the world's; odom z = world z + ODOM_Z_OFFSET_M.
     and static_margin to the base obstacles along the path the scripted
     pose controller drives (turn in place, then each body axis saturated on
     its own): direct, or via one waypoint on rings around the person
-  * Decisions / RuleDecisions: the four decisions a learned policy will take
-    over (standoff, requested speed scale, wait or go, re-choose)
+  * Decisions / RuleDecisions: the decisions a learned policy will take over
+    (standoff, requested speed scale, wait or go, re-choose, route); rule
+    version 2 is handover_rules_v2.py
   * config_from_parameters(): the node parameters as a checked HandoverConfig
+    (handover_config.py, loaded by path; its public names are re-exported here)
   * run_until_signal(): the nodes' spin loop, stopped by SIGINT / SIGTERM
     through a flag, never by an exception raised inside the executor
 
@@ -29,12 +31,13 @@ each comes from), not a validated one. Simulation only.
 """
 
 import dataclasses
+import importlib.util
 import math
+from pathlib import Path
 import signal
 import threading
 from typing import Callable, Optional, Protocol
 
-Rect = tuple[float, float, float, float]  # x_min, y_min, x_max, y_max
 Pose2D = tuple[float, float, float]  # x, y (m), yaw (rad) in odom
 Point2 = tuple[float, float]
 Point3 = tuple[float, float, float]
@@ -43,110 +46,25 @@ ODOM_Z_OFFSET_M = 0.010  # Gazebo rests base_footprint 10 mm below the ground
 SHOULDER_XY_M = (0.15, 0.0)  # piper_link1/2 origin in base_footprint (URDF), z 0.53
 PLACE_GRID_M = 0.02  # spacing of the table points place_pose() considers
 WAIT, OFFER, PLACE = "wait", "offer", "place"
-RECT_KEYS = ("base_obstacles", "base_keepouts", "arm_keepouts", "table_keepouts")
-SINGLE_RECT_KEYS = ("footprint", "table_top")
-
-# Parameter name -> default of every shared key of config/handover.yaml (`/**`).
-# The nodes declare these in a loop; the YAML is the documented source.
-SHARED_DEFAULTS: dict = {
-    "offer_height": 0.80,
-    "offer_distance": 0.45,
-    "candidate_distances": [0.5, 0.6, 0.7, 0.8, 0.9],
-    "candidate_bearings": [-1.5708, -1.0472, -0.6109, 0.0, 0.6109, 1.0472, 1.5708],
-    "view_comfort": 0.6109,
-    "view_limit": 1.2217,
-    "stop_distance": 0.15,
-    "tcp_height_cap": 1.00,
-    "person_torso_radius": 0.22,
-    "person_leg_length": 0.45,
-    "ramp_near": 0.5,
-    "ramp_far": 1.5,
-    "scale_near": 0.3,
-    "person_timeout": 0.3,
-    "max_body_jump": 0.15,
-    "jump_hold_sec": 1.0,
-    "hand_wait_sec": 3.0,
-    "take_timeout_sec": 10.0,
-    "rechoose_facing": 0.6109,
-    "max_rechoices": 2,
-    "place_min": 0.35,
-    "place_reach": 0.55,
-    "place_edge_inset": 0.10,
-    "place_free_radius": 0.06,
-    "place_tcp_height": 0.871,
-    "place_hover_height": 0.962,
-    "nav_backoff": 0.30,
-    "route_margin": 0.35,
-    "box_half": 0.12,
-    "static_margin": 0.05,
-    "yaw_margin": 0.10,
-    "offer_reach": 0.58,
-    "robot_place_reach": 0.48,
-    "footprint": [-0.34, -0.25, 0.394, 0.25],
-    "base_obstacles": [0.271, -1.098, 0.737, -0.614, -1.273, -2.859, -0.228, -2.02,
-                       -0.30, -3.40, 2.60, -3.05],
-    "base_keepouts": [0.93, -1.20, 1.60, 0.60],
-    "arm_keepouts": [0.271, -1.06, 0.34, -0.66],
-    "table_top": [0.90, -1.20, 1.60, 0.60],
-    "table_keepouts": [1.111, -1.069, 1.480, -0.738],
-}
-INTEGER_KEYS = frozenset({"max_rechoices"})
-LIST_KEYS = frozenset({"candidate_distances", "candidate_bearings", *RECT_KEYS,
-                       *SINGLE_RECT_KEYS})
-# Scalars that may be zero or negative: the offer height is a world z.
-SIGNED_KEYS = frozenset({"offer_height"})
 
 
-@dataclasses.dataclass(frozen=True)
-class Ramp:
-    """Requested speed scale: scale_near at clearance <= near, 1.0 at >= far, linear between."""
+def _load_sibling(name: str):
+    # resolve(): with --symlink-install this file is a link into the source tree.
+    path = Path(__file__).resolve().with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
-    near: float  # m
-    far: float  # m
-    scale_near: float
 
-
-@dataclasses.dataclass(frozen=True)
-class HandoverConfig:
-    """Every threshold of the study (config/handover.yaml); see config_from_parameters."""
-
-    offer_height: float  # world z of the offered TCP
-    offer_distance: float  # torso axis -> offer point, plan view
-    candidate_distances: tuple[float, ...]  # torso axis -> footprint front edge
-    candidate_bearings: tuple[float, ...]  # rad, relative to the facing, + = person's left
-    view_comfort: float  # rad
-    view_limit: float  # rad
-    stop_distance: float  # footprint -> capsule, hard stop
-    tcp_height_cap: float  # odom z, hard
-    person_torso_radius: float
-    person_leg_length: float
-    ramp: Ramp
-    person_timeout: float  # s
-    max_body_jump: float  # m between two samples
-    jump_hold_sec: float
-    hand_wait_sec: float
-    take_timeout_sec: float
-    rechoose_facing: float  # rad
-    max_rechoices: int
-    place_min: float  # torso axis -> place point, plan view
-    place_reach: float
-    place_edge_inset: float
-    place_free_radius: float
-    place_tcp_height: float  # odom z
-    place_hover_height: float  # odom z above the place point before lowering
-    nav_backoff: float  # standoff -> navigation goal, away from the person
-    route_margin: float  # footprint -> capsule along a base route
-    box_half: float  # MPC base box half width around the standoff
-    static_margin: float
-    yaw_margin: float  # rad, the standoff is checked at yaw +- this
-    offer_reach: float  # shoulder -> offer point, plan view, reach proxy
-    robot_place_reach: float  # shoulder -> place point, plan view, reach proxy
-    footprint: Rect  # base_footprint frame
-    base_obstacles: tuple[Rect, ...]  # odom; the footprint keeps static_margin
-    base_keepouts: tuple[Rect, ...]  # odom; the footprint may not overlap
-    arm_keepouts: tuple[Rect, ...]  # odom; no shoulder/torso -> offer line crosses
-    table_top: Rect  # odom
-    table_keepouts: tuple[Rect, ...]  # odom; objects on the table
+# The configuration lives in handover_config.py; its public names are core's too.
+_config = _load_sibling("handover_config")
+Rect = _config.Rect
+Ramp, HandoverConfig = _config.Ramp, _config.HandoverConfig
+SHARED_DEFAULTS, INTEGER_KEYS = _config.SHARED_DEFAULTS, _config.INTEGER_KEYS
+PHASES, SCAN_CHECKS, RULE_VERSIONS = _config.PHASES, _config.SCAN_CHECKS, _config.RULE_VERSIONS
+config_from_parameters, default_config = _config.config_from_parameters, _config.default_config
+check_choice, parse_rects = _config.check_choice, _config.parse_rects
 
 
 @dataclasses.dataclass(frozen=True)
@@ -175,91 +93,10 @@ class Standoff:
     offer_ok: bool
     place_ok: bool
     clearance: float  # footprint -> capsule at `pose`
-
-
-# ---- configuration --------------------------------------------------------------
-
-
-def _number(key: str, value) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{key} must be a number, got {value!r}")
-    if not math.isfinite(value):
-        raise ValueError(f"{key} must be finite, got {value}")
-    return float(value)
-
-
-def _numbers(key: str, value) -> tuple[float, ...]:
-    if isinstance(value, (str, bytes)) or not hasattr(value, "__len__"):
-        raise ValueError(f"{key} must be a list of numbers, got {value!r}")
-    numbers = tuple(_number(key, v) for v in value)
-    if not numbers:
-        raise ValueError(f"{key} must not be empty")
-    return numbers
-
-
-def _rects(key: str, value) -> tuple[Rect, ...]:
-    flat = _numbers(key, value)
-    if len(flat) % 4:
-        raise ValueError(f"{key}: {len(flat)} values is not a multiple of 4 "
-                         "(x_min, y_min, x_max, y_max per rectangle)")
-    rects = tuple(flat[i:i + 4] for i in range(0, len(flat), 4))
-    for x_min, y_min, x_max, y_max in rects:
-        if not (x_min < x_max and y_min < y_max):
-            raise ValueError(f"{key} needs x_min < x_max and y_min < y_max, got {list(flat)}")
-    return rects
-
-
-def _parse(key: str, value):
-    if key in INTEGER_KEYS:
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError(f"{key} must be a non-negative integer, got {value!r}")
-        return value
-    if key in RECT_KEYS:
-        return _rects(key, value)
-    if key in SINGLE_RECT_KEYS:
-        rects = _rects(key, value)
-        if len(rects) != 1:
-            raise ValueError(f"{key} must be one rectangle (4 values), got {list(value)}")
-        return rects[0]
-    if key in LIST_KEYS:
-        return _numbers(key, value)
-    number = _number(key, value)
-    if key not in SIGNED_KEYS and number <= 0.0:
-        raise ValueError(f"{key} must be positive, got {number}")
-    return number
-
-
-def _check_relations(v: dict) -> None:
-    if min(v["candidate_distances"]) <= 0.0:
-        raise ValueError(f"candidate_distances must be positive, got {v['candidate_distances']}")
-    if max(abs(b) for b in v["candidate_bearings"]) > math.pi:
-        raise ValueError(f"candidate_bearings must be within [-pi, pi], "
-                         f"got {v['candidate_bearings']}")
-    x_min, y_min, x_max, y_max = v["footprint"]
-    if not (x_min < 0.0 < x_max and y_min < 0.0 < y_max):
-        raise ValueError(f"footprint must contain base_footprint's origin, got {v['footprint']}")
-    for low, high in (("ramp_near", "ramp_far"), ("place_min", "place_reach"),
-                      ("view_comfort", "view_limit")):
-        if not v[low] < v[high]:
-            raise ValueError(f"{low} must be less than {high}, got {v[low]} and {v[high]}")
-    if v["scale_near"] > 1.0:
-        raise ValueError(f"scale_near must be at most 1, got {v['scale_near']}")
-
-
-def config_from_parameters(values: dict) -> HandoverConfig:
-    """Return the checked config of the shared parameters; ValueError naming the bad key."""
-    missing = sorted(set(SHARED_DEFAULTS) - set(values))
-    if missing:
-        raise ValueError(f"{missing[0]} is missing")
-    v = {key: _parse(key, values[key]) for key in SHARED_DEFAULTS}
-    _check_relations(v)
-    ramp = Ramp(v.pop("ramp_near"), v.pop("ramp_far"), v.pop("scale_near"))
-    return HandoverConfig(ramp=ramp, **v)
-
-
-def default_config() -> HandoverConfig:
-    """Return the config of SHARED_DEFAULTS."""
-    return config_from_parameters(SHARED_DEFAULTS)
+    # Stage 0.5, set by rule version 2: the offer's sideways shift along the person's
+    # lateral axis (+ = the person's left) and its shoulder -> offer distance (3D).
+    offer_shift: float = 0.0
+    person_reach: float = math.inf
 
 
 # ---- plane geometry ------------------------------------------------------------
@@ -419,11 +256,19 @@ def standoff_box(pose: Pose2D, cfg: HandoverConfig) -> Rect:
     return x - h, y - h, x + h, y + h
 
 
-def offer_pose(person: PersonState, pose: Pose2D, cfg: HandoverConfig) -> tuple[Point3, float]:
-    """Return the offer TCP (odom), offer_distance towards the base at `pose`, and its yaw."""
+def offer_pose(person: PersonState, pose: Pose2D, cfg: HandoverConfig,
+               shift: float = 0.0) -> tuple[Point3, float]:
+    """
+    Return the offer TCP (odom) and its yaw.
+
+    offer_distance from the torso axis towards the base at `pose`, then `shift`
+    along the person's lateral axis (+ = the person's left); yaw: the base's.
+    """
     direction = math.atan2(pose[1] - person.y, pose[0] - person.x)
-    point = (person.x + cfg.offer_distance * math.cos(direction),
-             person.y + cfg.offer_distance * math.sin(direction),
+    point = (person.x + cfg.offer_distance * math.cos(direction)
+             - shift * math.sin(person.facing),
+             person.y + cfg.offer_distance * math.sin(direction)
+             + shift * math.cos(person.facing),
              cfg.offer_height + ODOM_Z_OFFSET_M)
     return point, pose[2]
 
@@ -492,12 +337,15 @@ def is_free(pose: Pose2D, person: PersonState, cfg: HandoverConfig) -> bool:
             return False
         if any(rect_gap(corners, rect) <= 0.0 for rect in cfg.base_keepouts):
             return False
-    offer, _ = offer_pose(person, pose, cfg)
+    return arm_lines_clear(person, pose, offer_pose(person, pose, cfg)[0][:2], cfg)
+
+
+def arm_lines_clear(person: PersonState, pose: Pose2D, offer_xy: Point2,
+                    cfg: HandoverConfig) -> bool:
+    """Whether neither shoulder -> offer nor torso axis -> offer crosses an arm keep-out."""
     shoulder = from_frame(pose, SHOULDER_XY_M)
-    for start in (shoulder, (person.x, person.y)):
-        if any(segment_hits_rect(start, offer[:2], rect) for rect in cfg.arm_keepouts):
-            return False
-    return True
+    return not any(segment_hits_rect(start, offer_xy, rect) for rect in cfg.arm_keepouts
+                   for start in (shoulder, (person.x, person.y)))
 
 
 def candidates(person: PersonState, cfg: HandoverConfig,
@@ -535,6 +383,9 @@ CONTROLLER_DT_SEC = 0.02
 ROUTE_TURN_STEP_RAD = 0.1  # spacing of the footprint checks along a turn in place
 ROUTE_RADII_M = (1.2, 1.6, 2.0, 2.4)  # waypoint rings around the torso axis
 ROUTE_ANGLES = 24  # waypoints per ring
+# Middle legs a two-waypoint search walks at most (the facing-change searches walked
+# 165-217; each walk is a few ms): a search without a free middle leg ends in None.
+MAX_MIDDLE_LEGS = 2000
 
 
 def _pose_free(pose: Pose2D, person: PersonState, cfg: HandoverConfig, margin: float) -> bool:
@@ -613,8 +464,43 @@ def _shorter_free(start: Pose2D, legs: tuple[Pose2D, ...], best_length: float,
             and _route_free(start, legs, person, cfg, margin))
 
 
-def route(start: Pose2D, goal: Pose2D, person: PersonState,
-          cfg: HandoverConfig) -> tuple[Pose2D, ...]:
+def _ring_poses(start: Pose2D, goal: Pose2D, person: PersonState):
+    """Waypoints on ROUTE_RADII_M around the torso axis, at the start's and the goal's yaw."""
+    for radius in ROUTE_RADII_M:
+        for k in range(ROUTE_ANGLES):
+            angle = 2.0 * math.pi * k / ROUTE_ANGLES
+            xy = (person.x + radius * math.cos(angle), person.y + radius * math.sin(angle))
+            for yaw in (start[2], goal[2]):
+                yield xy[0], xy[1], yaw
+
+
+def _one_waypoint(start: Pose2D, goal: Pose2D, person: PersonState, cfg: HandoverConfig,
+                  margin: float) -> Optional[tuple[Pose2D, ...]]:
+    best, best_length = None, math.inf
+    for pose in _ring_poses(start, goal, person):
+        legs = (pose, goal)
+        if _shorter_free(start, legs, best_length, person, cfg, margin):
+            best, best_length = legs, _length(start, legs)
+    return best
+
+
+def _two_waypoints(start: Pose2D, goal: Pose2D, person: PersonState, cfg: HandoverConfig,
+                   margin: float) -> Optional[tuple[Pose2D, ...]]:
+    """Return the shortest start -> a -> b -> goal via free ring poses with three free legs."""
+    poses = [p for p in _ring_poses(start, goal, person) if _pose_free(p, person, cfg, margin)]
+    firsts = [p for p in poses if _route_free(start, (p,), person, cfg, margin)]
+    lasts = [p for p in poses if _route_free(p, (goal,), person, cfg, margin)]
+    pairs = sorted(((a, b) for a in firsts for b in lasts if a != b),
+                   key=lambda pair: _length(start, (*pair, goal)))
+    # In order of length: the first with a free middle leg is the shortest.
+    for a, b in pairs[:MAX_MIDDLE_LEGS]:
+        if _route_free(a, (b,), person, cfg, margin):
+            return a, b, goal
+    return None
+
+
+def route(start: Pose2D, goal: Pose2D, person: PersonState, cfg: HandoverConfig,
+          max_waypoints: int = 1, direct_fallback: bool = True) -> Optional[tuple[Pose2D, ...]]:
     """
     Return the poses to drive through to `goal` (the last one is `goal`).
 
@@ -625,7 +511,9 @@ def route(start: Pose2D, goal: Pose2D, person: PersonState,
     person's capsule, static_margin to every base obstacle, and off every base
     keep-out. Direct when free; else the shortest route via one waypoint on
     ROUTE_RADII_M around the torso axis, held at the start's or the goal's
-    yaw; direct again when none is free (the safety layer still stops it).
+    yaw; with max_waypoints 2 (rule version 2) else the shortest via two such
+    waypoints. None is free: direct when direct_fallback (rule version 1: the
+    safety layer still stops it), else None.
     """
     margin = min(cfg.route_margin,
                  footprint_clearance(start, cfg.footprint, person, cfg),
@@ -633,15 +521,11 @@ def route(start: Pose2D, goal: Pose2D, person: PersonState,
     direct = (goal,)
     if _route_free(start, direct, person, cfg, margin):
         return direct
-    best, best_length = direct, math.inf
-    for radius in ROUTE_RADII_M:
-        for k in range(ROUTE_ANGLES):
-            angle = 2.0 * math.pi * k / ROUTE_ANGLES
-            xy = (person.x + radius * math.cos(angle), person.y + radius * math.sin(angle))
-            for yaw in (start[2], goal[2]):
-                legs = ((xy[0], xy[1], yaw), goal)
-                if _shorter_free(start, legs, best_length, person, cfg, margin):
-                    best, best_length = legs, _length(start, legs)
+    best = _one_waypoint(start, goal, person, cfg, margin)
+    if best is None and max_waypoints >= 2:
+        best = _two_waypoints(start, goal, person, cfg, margin)
+    if best is None:
+        return direct if direct_fallback else None
     return best
 
 
@@ -668,12 +552,16 @@ class Decisions(Protocol):
     def request_scale(self, clearance_m: float) -> float:
         """Return the requested speed scale in [0, 1] at footprint clearance `clearance_m`."""
 
-    def wait_or_go(self, waited_sec: float, hand_extended: bool) -> str:
-        """Return WAIT, OFFER or PLACE."""
+    def wait_or_go(self, waited_sec: float, hand_extended: bool, place_available: bool) -> str:
+        """Return WAIT, OFFER or PLACE (place_available: a free standoff reaches the table)."""
 
     def should_rechoose(self, facing_at_choice: float, facing_now: float,
                         rechoices: int) -> bool:
         """Return True to back off and choose the standoff again."""
+
+    def plan_route(self, start: Pose2D, goal: Pose2D,
+                   person: PersonState) -> Optional[tuple[Pose2D, ...]]:
+        """Return the poses to drive through to `goal`, or None for no route."""
 
 
 class RuleDecisions:
@@ -694,8 +582,10 @@ class RuleDecisions:
         """Request the clearance ramp's scale."""
         return speed_scale(clearance_m, self._cfg.ramp)
 
-    def wait_or_go(self, waited_sec: float, hand_extended: bool) -> str:
+    def wait_or_go(self, waited_sec: float, hand_extended: bool,
+                   place_available: bool = False) -> str:
         """Offer to an extended hand at once; place after hand_wait_sec without one."""
+        del place_available  # version 1 sets down even where no standoff reaches the table
         if hand_extended:
             return OFFER
         return PLACE if waited_sec >= self._cfg.hand_wait_sec else WAIT
@@ -705,6 +595,11 @@ class RuleDecisions:
         """Re-choose when the facing moved more than rechoose_facing and re-choices are left."""
         turned = abs(wrap_angle(facing_now - facing_at_choice)) > self._cfg.rechoose_facing
         return turned and rechoices < self._cfg.max_rechoices
+
+    def plan_route(self, start: Pose2D, goal: Pose2D,
+                   person: PersonState) -> Optional[tuple[Pose2D, ...]]:
+        """route(): direct, or via one waypoint, else direct (never None)."""
+        return route(start, goal, person, self._cfg)
 
 
 # ---- process ----------------------------------------------------------------------------

@@ -133,6 +133,23 @@ def _assert_reached(mpc, model, person, pose, target, label):
         )
 
 
+@pytest.mark.parametrize("facing, bearing_deg, distance, shift", [
+    (0, -60, 0.7, 0.10), (30, -90, 0.7, 0.10), (60, 35, 0.8, -0.10),
+])
+def test_rule_version_2s_shifted_offers_are_reached(mpc, model, facing, bearing_deg, distance,
+                                                    shift):
+    # Stage 0.5: version 2 shifts the offer offer_side_shift towards the far hand
+    # (left at facings 0 and 30, right at 60); if one failed here the plan lowers the
+    # shift to 0.05 m first.
+    person, pose = _standoff(facing, bearing_deg, distance)
+    position, yaw = handover.offer_pose(person, pose, CFG, shift)
+    target = core.Target(np.array(position), core.level_rotation(yaw))
+
+    _assert_reached(mpc, model, person, pose, target,
+                    f"offer shifted {shift:+.2f} m, facing {facing}, ({bearing_deg} deg, "
+                    f"{distance} m)")
+
+
 @pytest.mark.parametrize("facing, bearing_deg, distance", [
     (0, 90, 0.5), (0, 90, 0.7), (0, -60, 0.7), (0, -90, 0.6),
     (60, 35, 0.8), (90, 0, 0.9), (90, 35, 0.9),

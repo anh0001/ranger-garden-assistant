@@ -450,7 +450,8 @@ def test_node_warns_once_about_a_non_finite_twist(make_node):
 
 
 @pytest.mark.parametrize(
-    "name", ["publish_rate", "cmd_timeout", "odom_timeout", "settle_sec", "manip_max_speed"]
+    "name", ["publish_rate", "cmd_timeout", "odom_timeout", "settle_sec", "manip_max_speed",
+             "nav_max_yaw_rate"]
 )
 def test_node_rejects_non_positive_parameters(make_node, name):
     with pytest.raises(ValueError, match=name):
@@ -497,18 +498,41 @@ def test_a_scaled_nav_twist_is_clamped_with_its_rotation():
     assert twist == pytest.approx((0.13, 0.0, 0.25))
 
 
-def test_a_nav_twist_under_the_scaled_limit_passes_unchanged():
+def test_a_nav_twist_under_the_scaled_limits_passes_unchanged():
     gate, now = _gate(), 10.0
 
-    assert gate.select(((0.1, 0.0, 0.3), now), None, now, 0.5) == (0.1, 0.0, 0.3)
+    assert gate.select(((0.1, 0.0, 0.2), now), None, now, 0.5) == (0.1, 0.0, 0.2)
 
 
-def test_a_pure_rotation_passes_any_positive_scale_and_stops_at_zero():
+def test_a_governed_turn_in_place_is_clamped_to_the_scaled_yaw_rate():
+    # Stage 0.5: a footprint corner 0.47 m out turned at 0.16-0.23 m/s next to the
+    # person while the translation was at 0.078 m/s (docs/sim_handover_baseline.md).
     gate, now = _gate(), 10.0
-    turn = ((0.0, 0.0, 1.4), now)
+    turn = ((0.0, 0.0, 0.5), now)
 
-    assert gate.select(turn, None, now, 0.5) == (0.0, 0.0, 1.4)
+    assert gate.select(turn, None, now, 0.3) == pytest.approx((0.0, 0.0, 0.15))
+    assert gate.select(turn, None, now, 1.0) == (0.0, 0.0, 0.5)
+    assert gate.select(turn, None, now, None) == (0.0, 0.0, 0.5)
     assert gate.select(turn, None, now, 0.0) == gate_mod.ZERO_TWIST
+
+
+def test_the_yaw_clamp_scales_the_whole_twist_keeping_its_direction():
+    gate, now = _gate(), 10.0
+
+    twist = gate.select(((0.02, 0.0, 0.5), now), None, now, 0.3)
+
+    assert twist == pytest.approx((0.006, 0.0, 0.15))
+
+
+def test_the_yaw_clamp_leaves_manipulate_alone():
+    gate, now = _settled_in_manipulate()
+
+    assert gate.select(None, ((0.05, 0.05, 0.4), now), now, 0.3)[2] == 0.0
+
+
+def test_the_yaw_limit_must_be_positive():
+    with pytest.raises(ValueError):
+        gate_mod.HandoverGate(0.3, 0.005, 0.01, 0.5, 0.15, nav_max_yaw_rate_rps=0.0)
 
 
 def test_a_manip_twist_planned_under_the_scaled_bound_passes_unchanged():

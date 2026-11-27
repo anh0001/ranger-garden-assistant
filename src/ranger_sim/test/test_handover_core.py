@@ -234,6 +234,19 @@ def test_speed_ramp(clearance, expected):
     assert core.speed_scale(clearance, CFG.ramp) == pytest.approx(expected)
 
 
+def test_the_ramp_is_at_its_floor_at_every_standoff_the_rule_chooses():
+    # Stage 0.5: the rule's four choices clear 0.275, 0.48, 0.211 and 0.23 m, all
+    # under ramp_near: the translation is at 0.3 x 0.26 m/s there.
+    rule = core.RuleDecisions(CFG)
+    chosen = [rule.choose_standoff(_person(facing), core.candidates(_person(facing), CFG),
+                                   need_place)
+              for facing in (0, 30, 60, 90) for need_place in (False, True)]
+    clearances = sorted({round(s.clearance, 3) for s in chosen if s is not None})
+
+    assert clearances == [0.211, 0.23, 0.275, 0.48]
+    assert all(rule.request_scale(c) == CFG.ramp.scale_near for c in clearances)
+
+
 # ---- decisions --------------------------------------------------------------------------------
 
 
@@ -351,9 +364,11 @@ def test_the_yaml_shared_section_is_the_shared_defaults():
 
 def test_the_yaml_floats_are_floats():
     # A ROS double parameter rejects a YAML integer at startup.
+    scan = _load("handover_scan", PKG / "scripts" / "handover_scan.py")
+    integers = core.INTEGER_KEYS | scan.SCAN_INTEGER_KEYS
     for node, section in _yaml().items():
         for key, value in section["ros__parameters"].items():
-            if key in core.INTEGER_KEYS or isinstance(value, str):
+            if key in integers or isinstance(value, str):
                 continue
             values = value if isinstance(value, list) else [value]
             assert all(isinstance(v, float) for v in values), (node, key)

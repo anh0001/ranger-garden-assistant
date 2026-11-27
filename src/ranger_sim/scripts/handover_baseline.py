@@ -30,13 +30,21 @@ One episode, phases on ~/phase (String, latched, on change):
 TRANSIT is published on every entry, a re-choice included (the recorder
 counts re-choices from it); every other phase on change only.
 
-Outcomes: handover, set_down, timeout, no_standoff, stopped (a step failed
-while handover_safety reported STOP), failed. The last log line is
+Outcomes: handover, set_down, timeout, no_standoff, no_route (rule version
+2 found no free route to the standoff), stopped (a step failed while
+handover_safety reported STOP), failed. The last log line is
 `handover result: outcome=<o> rechoices=<n> wait=<s> s`.
 
-The four decisions (standoff, requested speed scale, wait or go,
-re-choose) come only from the injected Decisions object (RuleDecisions of
-scripts/handover_core.py by default); a learned policy replaces it. The
+Prefix guard (Stage 0.5): the episode's first scripted base leg (the pick's
+drive to the table) longer than prefix_leg_limit of sim time ends the
+episode `FAILED: slow base`; a scripted leg that does not arrive logs the
+distance left, its wall and sim time, the mean speed, the last command and
+handover_safety's state and scale reason.
+
+The decisions (standoff, requested speed scale, wait or go, re-choose,
+route) come only from the injected Decisions object (rule_version 1:
+RuleDecisions of scripts/handover_core.py, the default; 2: RuleDecisionsV2
+of scripts/handover_rules_v2.py); a learned policy replaces it. The
 node has no route to the hard limits: it REQUESTS a speed scale
 (/handover_safety/scale_request, 1 / scale_rate s, the decision's scale at
 the measured clearance), sends MPC targets to /handover_safety/target_request
@@ -82,6 +90,7 @@ def _load_sibling(name: str):
 reach = _load_sibling("wbmpc_reach_demo")
 pick = reach.pick
 core = _load_sibling("handover_core")
+rules_v2 = _load_sibling("handover_rules_v2")
 
 Decisions = core.Decisions
 RuleDecisions = core.RuleDecisions
@@ -100,6 +109,11 @@ DRIVE_TIMEOUT_SEC = 90.0
 # generous (a real-time factor of 0.1 still fits).
 HAND_WAIT_WALL_SEC = 180.0
 TAKE_WAIT_WALL_MARGIN_SEC = 120.0
+# Sim time of the first base leg (the pick's drive to the table): healthy 6.0 s in
+# Gazebo; Stage 0's one slow base needed 48.8 s. Over it the episode ends `slow base`.
+PREFIX_LEG_LIMIT_SEC = 20.0
+SLOW_BASE = "slow base"
+SCALE_REASON_TOPIC = "/handover_safety/scale_reason"
 SCALE_REQUEST_TOPIC = "/handover_safety/scale_request"
 TARGET_REQUEST_TOPIC = "/handover_safety/target_request"
 PLACE_TARGET_REQUEST_TOPIC = "/handover_safety/place_target_request"
@@ -115,6 +129,7 @@ DONE, FAILED = "DONE: ", "FAILED: "
 RECHOOSE = "rechoose"
 HANDOVER, SET_DOWN, TIMEOUT = "handover", "set_down", "timeout"
 NO_STANDOFF, STOPPED, FAILED_OUTCOME = "no_standoff", "stopped", "failed"
+NO_ROUTE = "no_route"
 SAFETY_STOP = "STOP: "
 SAFETY_UNGOVERNED = "STOP: gate not governed"  # handover_safety before the gate answered
 
@@ -127,6 +142,10 @@ class StepFailed(Exception):
         self.caption = caption
 
 
+class NoRoute(Exception):
+    """The decisions found no free route for a base drive (rule version 2)."""
+
+
 @dataclasses.dataclass
 class Episode:
     """What the episode decided so far (mutable, one per run)."""
@@ -137,6 +156,19 @@ class Episode:
     facing_at_choice: float = 0.0
     waited_sec: float = 0.0
     target: Optional[tuple[core.Point3, float]] = None  # the delivery target and its yaw
+    place_available: bool = False  # at the last choice, a free standoff reached the table
+
+
+@dataclasses.dataclass
+class LegTiming:
+    """The scripted base leg being driven: target, start, guard, last command (mutable)."""
+
+    target: Pose2D
+    sim_start: float
+    wall_start: float
+    start: Optional[Pose2D]
+    guarded: bool  # the first leg of the episode: the prefix guard applies
+    command: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
 class HandoverBaseline(reach.WbmpcReachDemo):
@@ -144,23 +176,9 @@ class HandoverBaseline(reach.WbmpcReachDemo):
 
     def __init__(self, decisions: Optional[Decisions] = None, **node_kwargs) -> None:
         super().__init__("handover_baseline", **node_kwargs)
-        p = self.declare_parameter
-        shared = {key: p(key, value).value for key, value in core.SHARED_DEFAULTS.items()}
-        self.cfg = core.config_from_parameters(shared)
-        positive = {
-            "scale_rate": p("scale_rate", SCALE_RATE_HZ).value,
-            "retreat_distance": p("retreat_distance", RETREAT_DISTANCE_M).value,
-            "retreat_speed": p("retreat_speed", RETREAT_SPEED_MPS).value,
-            "person_wait": p("person_wait", PERSON_WAIT_SEC).value,
-            "drive_timeout": p("drive_timeout", DRIVE_TIMEOUT_SEC).value,
-        }
-        for name, value in positive.items():
-            if not value > 0.0:
-                raise ValueError(f"{name} must be positive, got {value}")
-        self._settings = positive
-        self.drive_timeout_sec = positive["drive_timeout"]
-        self.decisions: Decisions = (decisions if decisions is not None
-                                     else RuleDecisions(self.cfg))
+        self._declare_settings()
+        rules = RuleDecisions if self.rule_version == 1 else rules_v2.RuleDecisionsV2
+        self.decisions: Decisions = decisions if decisions is not None else rules(self.cfg)
         self.captions: list[str] = []
         self._episode = Episode()
         self._phase: Optional[str] = None
@@ -170,6 +188,9 @@ class HandoverBaseline(reach.WbmpcReachDemo):
         self._hand_extended = False
         self._take = False
         self._tracking_error: Optional[tuple[float, float]] = None  # m, rad
+        self._scale_reason: Optional[str] = None
+        self._leg_timing: Optional[LegTiming] = None
+        self._legs = 0  # scripted legs started this episode
         # No route to /whole_body_mpc/target: targets go to the safety node.
         self.destroy_publisher(self._target_pub)
         self._offer_pub = self.create_publisher(PoseStamped, TARGET_REQUEST_TOPIC, 10)
@@ -185,8 +206,31 @@ class HandoverBaseline(reach.WbmpcReachDemo):
         sub(Bool, f"{MEASURED}/hand_extended", self._on_extended, 10)
         sub(Bool, f"{MEASURED}/take", self._on_take, 10)
         sub(String, SAFETY_STATE_TOPIC, self._on_safety_state, reach.LATCHED_QOS)
+        sub(String, SCALE_REASON_TOPIC, self._on_scale_reason, reach.LATCHED_QOS)
         sub(Float64MultiArray, TRACKING_ERROR_TOPIC, self._on_tracking_error, 10)
-        self._scale_timer = self.create_timer(1.0 / positive["scale_rate"], self._request_scale)
+        self._scale_timer = self.create_timer(1.0 / self._settings["scale_rate"],
+                                              self._request_scale)
+
+    def _declare_settings(self) -> None:
+        """Declare and check the baseline's parameters (cfg, settings, rule version)."""
+        p = self.declare_parameter
+        shared = {key: p(key, value).value for key, value in core.SHARED_DEFAULTS.items()}
+        self.cfg = core.config_from_parameters(shared)
+        positive = {
+            "scale_rate": p("scale_rate", SCALE_RATE_HZ).value,
+            "retreat_distance": p("retreat_distance", RETREAT_DISTANCE_M).value,
+            "retreat_speed": p("retreat_speed", RETREAT_SPEED_MPS).value,
+            "person_wait": p("person_wait", PERSON_WAIT_SEC).value,
+            "drive_timeout": p("drive_timeout", DRIVE_TIMEOUT_SEC).value,
+            "prefix_leg_limit": p("prefix_leg_limit", PREFIX_LEG_LIMIT_SEC).value,
+        }
+        for name, value in positive.items():
+            if not value > 0.0:
+                raise ValueError(f"{name} must be positive, got {value}")
+        self._settings = positive
+        self.drive_timeout_sec = positive["drive_timeout"]
+        self.rule_version = p("rule_version", 1).value
+        core.check_choice("rule_version", self.rule_version, core.RULE_VERSIONS)
 
     # ---- measured person ---------------------------------------------------------
     def _on_body(self, msg: PoseStamped) -> None:
@@ -208,6 +252,46 @@ class HandoverBaseline(reach.WbmpcReachDemo):
 
     def _on_safety_state(self, msg: String) -> None:
         self._safety_state = msg.data
+
+    def _on_scale_reason(self, msg: String) -> None:
+        self._scale_reason = msg.data
+
+    # ---- scripted legs: the prefix guard and the failure line (Stage 0.5) ----------------
+    def _drive_leg(self, target: Pose2D, speed: float) -> bool:
+        """pick_place_demo's scripted leg, timed; a leg that does not arrive is explained."""
+        self._leg_timing = LegTiming(target, self._clock_sec(), time.time(),
+                                     self._odom_pose(), guarded=self._legs == 0)
+        self._legs += 1
+        reached = super()._drive_leg(target, speed)
+        if not reached:
+            self._log_leg("did not arrive")
+        return reached
+
+    def leg_cycle(self, command: Pose2D) -> None:
+        """Apply the prefix guard: a first leg over prefix_leg_limit (sim time) is a slow base."""
+        leg = self._leg_timing
+        if leg is None:
+            return
+        leg.command = command
+        limit = self._settings["prefix_leg_limit"]
+        if leg.guarded and self._clock_sec() - leg.sim_start > limit:
+            self._log_leg(f"slower than {limit:.0f} s of sim time (prefix guard)")
+            raise StepFailed(SLOW_BASE)
+
+    def _log_leg(self, why: str) -> None:
+        """Log what the slow-base diagnosis needs: distance, times, speed, command, safety."""
+        leg, pose = self._leg_timing, self._odom_pose()
+        sim = self._clock_sec() - leg.sim_start
+        left = math.nan if pose is None else math.dist(pose[:2], leg.target[:2])
+        moved = math.nan if pose is None or leg.start is None else math.dist(pose[:2],
+                                                                             leg.start[:2])
+        mean = moved / sim if sim > 0.0 else math.nan
+        vx, vy, wz = leg.command
+        self.get_logger().error(
+            f"scripted leg {why}: {left:.3f} m left after {time.time() - leg.wall_start:.1f} s "
+            f"wall / {sim:.1f} s sim, mean speed {mean:.3f} m/s, last command "
+            f"({vx:.3f}, {vy:.3f}, {wz:.3f}), handover_safety '{self._safety_state or ''}', "
+            f"scale reason '{self._scale_reason or ''}'")
 
     def _on_tracking_error(self, msg: Float64MultiArray) -> None:
         if len(msg.data) == 2:
@@ -280,15 +364,18 @@ class HandoverBaseline(reach.WbmpcReachDemo):
 
     def drive(self, pose: Pose2D, label: str) -> bool:
         """
-        Drive the base to `pose` along handover_core.route() around the measured person.
+        Drive the base to `pose` along the decisions' route around the measured person.
 
         Each pose of the route is one leg: a Nav2 goal with use_nav, else the
-        scripted pose controller, whose path route() checks. Without a pose
-        or a person the leg is direct.
+        scripted pose controller, whose path the route checks. Without a pose
+        or a person the leg is direct. NoRoute when the decisions find none.
         """
         start, person = self._odom_pose(), self.person()
         legs = ((pose,) if start is None or person is None
-                else core.route(start, pose, person, self.cfg))
+                else self.decisions.plan_route(start, pose, person))
+        if legs is None:
+            self.get_logger().error(f"{label}: no free route to {pick.format_pose(pose)}")
+            raise NoRoute(label)
         for via in legs[:-1]:
             self.get_logger().info(f"{label}: via {pick.format_pose(via)}")
             if not self._leg(via, f"{label} (via)"):
@@ -302,6 +389,7 @@ class HandoverBaseline(reach.WbmpcReachDemo):
             self.get_logger().warn("no measured person: no standoff")
             return None
         options = core.candidates(person, self.cfg)
+        episode.place_available = any(s.offer_ok and s.place_ok for s in options)
         chosen = self.decisions.choose_standoff(person, options, episode.need_place)
         if chosen is not None:
             episode.standoff, episode.facing_at_choice = chosen, person.facing
@@ -309,7 +397,8 @@ class HandoverBaseline(reach.WbmpcReachDemo):
                 f"standoff: bearing {math.degrees(chosen.bearing):.0f} deg, "
                 f"{chosen.distance:.2f} m, base {pick.format_pose(chosen.pose)} "
                 f"(offer {'ok' if chosen.offer_ok else 'no'}, "
-                f"place {'ok' if chosen.place_ok else 'no'}; {len(options)} free)")
+                f"place {'ok' if chosen.place_ok else 'no'}, offer shift "
+                f"{chosen.offer_shift:+.2f} m; {len(options)} free)")
         return chosen
 
     def await_hand(self, episode: Episode) -> str:
@@ -325,7 +414,8 @@ class HandoverBaseline(reach.WbmpcReachDemo):
                     episode.facing_at_choice, person.facing, episode.rechoices):
                 return RECHOOSE
             answer = self.decisions.wait_or_go(
-                episode.waited_sec, person is not None and person.hand_extended)
+                episode.waited_sec, person is not None and person.hand_extended,
+                episode.place_available)
             if answer != core.WAIT:
                 return answer
             rclpy.spin_once(self, timeout_sec=reach.STATE_POLL_SEC)
@@ -442,7 +532,7 @@ class HandoverBaseline(reach.WbmpcReachDemo):
         person, standoff = self.person(), episode.standoff
         place = answer == core.PLACE
         target = (core.place_pose(person, standoff.pose, self.cfg) if place
-                  else core.offer_pose(person, standoff.pose, self.cfg))
+                  else core.offer_pose(person, standoff.pose, self.cfg, standoff.offer_shift))
         if target is None:
             raise StepFailed("no table place pose")
         episode.target = target
@@ -466,8 +556,12 @@ class HandoverBaseline(reach.WbmpcReachDemo):
         self._do("base back to navigation", lambda: self.set_base_owner(False))
         self._do(*self._arm_step("carry pose", plan.carry))
         pre = episode.standoff.pre_pose
-        self._do("back to the pre-standoff", lambda: self.drive(pre, "back to the pre-standoff"))
-        self._do("drive away", lambda: self.drive(self._away(), "drive away"))
+        try:
+            self._do("back to the pre-standoff",
+                     lambda: self.drive(pre, "back to the pre-standoff"))
+            self._do("drive away", lambda: self.drive(self._away(), "drive away"))
+        except NoRoute as blocked:  # after the delivery: a failed step, as in Stage 0
+            raise StepFailed(f"no route: {blocked}") from blocked
 
     def _away(self) -> Pose2D:
         return reach._triple("nav_away_pose", self._value("nav_away_pose"))
@@ -479,8 +573,11 @@ class HandoverBaseline(reach.WbmpcReachDemo):
         for caption, action in self.prefix_steps(plan):
             self._do(caption, action)
         self.set_phase(AWAY)
-        self._do("drive away", lambda: self.drive(self._away(), "drive away"))
-        answer = self._transit(episode)
+        try:
+            self._do("drive away", lambda: self.drive(self._away(), "drive away"))
+            answer = self._transit(episode)
+        except NoRoute:
+            return NO_ROUTE  # no retreat drive: the base never left its last pose
         if answer is None:
             return NO_STANDOFF
         self.set_phase(APPROACH)
@@ -559,6 +656,7 @@ class HandoverBaseline(reach.WbmpcReachDemo):
 
 
 def main() -> None:
+    """Run one baseline episode (WbmpcReachDemo's entry point)."""
     reach.main(HandoverBaseline)
 
 

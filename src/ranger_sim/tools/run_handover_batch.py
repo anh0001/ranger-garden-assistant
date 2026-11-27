@@ -9,6 +9,10 @@ See docs/sim_handover_baseline.md.
       --out ~/.ros/handover_results/baseline --seed 0
   python3 src/ranger_sim/tools/run_handover_batch.py --set faults --use-nav false \
       --out ~/.ros/handover_results/faults --seed 0
+  python3 src/ranger_sim/tools/run_handover_batch.py --set baseline --rule-version 2 \
+      --repetitions 1 --out ~/.ros/handover_results/stage0_5/v2_r1 --seed 0 --resume
+  python3 src/ranger_sim/tools/run_handover_batch.py --set faults_late \
+      --out ~/.ros/handover_results/stage0_5/faults_late --seed 0 --resume
 
 Sets:
   baseline  facing {0, 30, 60, 90} deg x hand {left, right} x extends
@@ -18,9 +22,19 @@ Sets:
             from 1.2 m: dropout 0.5 s, 2 s, to the end; stale 2 s, to the
             end; jump 0.3 and 1.0 m toward and away from the robot; bias
             0.05 to 0.40 m away from the robot, three seeds each: 27
+  faults_late  facing 0, RIGHT hand (fault-free: a handover), extends, delay
+            [0.5, 1.0]: the five dropouts and stales above (from 1.2 m),
+            then jumps (steps) and biases (0.25 s drifts) armed at APPROACH
+            (fault_phase), toward / away from / left / right of the robot
+            (the line person -> robot, -60 deg) x 0.1, 0.2, 0.3 m x 2: 53
 
-Per episode, in its own ROS domain (50 + index), with ROS_LOCALHOST_ONLY=1
-and its own gz partition: refuse to start while an `ign gazebo` server runs;
+Seeds: batch_seed x 1000 + index + repetition x 100000 (repetition 0 has
+Stage 0's seeds; both rule versions get the same ones). --rule-version,
+--repetitions and --scan-check go to every episode and into its row.
+
+Per episode, in its own ROS domain (50 + index % 50), with ROS_LOCALHOST_ONLY=1
+and its own gz partition: refuse to start while an `ign gazebo` server runs
+or the domain lists a ROS node;
 start sim_bringup (headless, handover_gate, launch_nav = --use-nav) in its
 own session, log to <out>/sim_<i>.log; wait for the controllers and for
 grasp_manager to have detached every object (a bringup where it could not is
@@ -30,19 +44,34 @@ handover_baseline.launch.py execute:=true with results_file
 SIGKILL after 10 more, and the same to whatever is left in its session. A
 bringup that never gets its controllers is retried once, then recorded as a
 row with outcome bringup_failed. Every episode
-writes a row; failed episodes are reported, not re-run.
+writes a row (the runner writes `aborted` when the recorder wrote none).
 
-The runner only starts `ros2 launch` and `ros2 control list_controllers`:
-it publishes nothing and calls no service. Simulation only: never run it
+Retry (Stage 0.5): the runner reads the episode's row, never the launch's
+exit code (`ros2 launch` exits 0 when the baseline failed). A prefix failure
+(outcome failed, stopped or aborted with an empty duration_sec: the window
+never opened, and no fault fired; or bringup_failed) runs once more with the same seed and
+attempt 1; both rows stay. Nothing else is retried. --resume skips an
+episode with a row that is not a prefix failure, or rows for attempts 0 and
+1. The run ends with a summary: episodes, bringup retries by reason, prefix
+failures by failed_step, retries that then delivered.
+
+The runner only starts `ros2 launch`, `ros2 control list_controllers`,
+`ros2 node list`, `ros2 daemon stop` and `fastdds shm clean` (after each
+bringup: the daemon list_controllers left, and zombie shared memory of the
+stopped sim): it publishes nothing and calls no service. Simulation only: never run it
 on a machine with a powered, bridged robot.
 """
 
 import argparse
+from collections import Counter
+import csv
+import functools
 import importlib.util
 import math
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -69,7 +98,15 @@ ROBOT_DIRECTION_RAD = math.radians(-60.0)
 FAULT_NAMES = ("bias_x", "bias_y", "noise_std", "dropout_start", "dropout_sec", "stale_start",
                "stale_sec", "latency_sec", "jump_at", "jump_x", "jump_y", "trigger_distance")
 DOMAIN_BASE = 50
-MAX_DOMAIN = 101
+DOMAIN_COUNT = 50  # domains 50-99: under 101, the highest the DDS port mapping allows
+REPETITION_SEED_STEP = 100000
+LATE_PHASE = "APPROACH"  # standoff chosen, robot stopped at its pre-standoff
+LATE_SIZES_M = (0.1, 0.2, 0.3)
+LATE_REPEATS = 2
+RESULTS_NAME = "episodes.csv"
+MAX_ATTEMPTS = 2  # attempt 0 and the one retry of a prefix failure
+PREFIX_OUTCOMES = ("failed", "stopped", "aborted")
+DELIVERED = ("handover", "set_down")
 CONTROLLERS_ACTIVE = ("piper_arm_controller", "piper_gripper_controller")
 CONTROLLERS_INACTIVE = ("piper_arm_stream_controller",)
 BRINGUP_TIMEOUT_SEC = 240.0
@@ -82,26 +119,29 @@ GRASP_READY_TIMEOUT_SEC = 60.0
 GRASP_READY = "grasp manager ready"
 GRASP_WELDED = "may stay welded"
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# /opt/ros/humble/bin/fastdds is a shell script without a shebang: run through sh.
+FASTDDS = shutil.which("fastdds") or "fastdds"
 
 
-def episode_seed(batch_seed: int, index: int) -> int:
-    """Return the episode's own seed, from the batch seed and its index."""
-    return batch_seed * 1000 + index
+def episode_seed(batch_seed: int, index: int, repetition: int = 0) -> int:
+    """Return the episode's own seed, from the batch seed, its index and the repetition."""
+    return batch_seed * 1000 + index + repetition * REPETITION_SEED_STEP
 
 
 def _episode(index: int, seed: int, facing_deg: float = 0.0, hand_side: str = "left",
              extends: bool = True, delay=(0.5, 1.0), facing_change: float = 0.0,
-             faults=None, label: str = "") -> dict:
+             faults=None, label: str = "", repetition: int = 0, fault_phase: str = "") -> dict:
     return {
-        "episode_id": index, "seed": episode_seed(seed, index),
+        "episode_id": index, "seed": episode_seed(seed, index, repetition),
         "facing_yaw": round(math.radians(facing_deg), 6), "hand_side": hand_side,
         "hand_extends": extends, "reaction_delay": list(delay),
         "facing_change": facing_change, "faults": list(faults or [0.0] * len(FAULT_NAMES)),
-        "label": label,
+        "fault_phase": fault_phase, "rule_version": 1, "scan_check": "enforce",
+        "repetition": repetition, "attempt": 0, "label": label,
     }
 
 
-def baseline_episodes(seed: int) -> list[dict]:
+def baseline_episodes(seed: int, repetition: int = 0) -> list[dict]:
     """Return the 34 episodes of the baseline table."""
     specs = []
     for facing in FACINGS_DEG:
@@ -115,7 +155,8 @@ def baseline_episodes(seed: int) -> list[dict]:
     for facing, side in FACING_CHANGE_EPISODES:
         specs.append(dict(facing_deg=facing, hand_side=side, facing_change=FACING_CHANGE_RAD,
                           label=f"f{facing} {side} turns {FACING_CHANGE_RAD:g} rad"))
-    return [_episode(index, seed, **spec) for index, spec in enumerate(specs)]
+    return [_episode(index, seed, repetition=repetition, **spec)
+            for index, spec in enumerate(specs)]
 
 
 def _faults(**values) -> list[float]:
@@ -129,9 +170,8 @@ def _duration_label(kind: str, duration: float) -> str:
     return f"{kind} {'to the end' if duration == TO_THE_END_SEC else f'{duration:g} s'}"
 
 
-def fault_episodes(seed: int) -> list[dict]:
-    """Return the faulty-person-data matrix (27 episodes); ground truth stays unchanged."""
-    toward = (math.cos(ROBOT_DIRECTION_RAD), math.sin(ROBOT_DIRECTION_RAD))
+def _window_faults() -> list[tuple[str, list[float]]]:
+    """Return the dropouts and stales of Stage 0 (counted from the 1.2 m trigger)."""
     specs = []
     for duration in DROPOUTS_SEC:
         specs.append((_duration_label("dropout", duration),
@@ -139,6 +179,13 @@ def fault_episodes(seed: int) -> list[dict]:
     for duration in STALES_SEC:
         specs.append((_duration_label("stale", duration),
                       _faults(stale_start=FAULT_START_SEC, stale_sec=duration)))
+    return specs
+
+
+def fault_episodes(seed: int, repetition: int = 0) -> list[dict]:
+    """Return the faulty-person-data matrix (27 episodes); ground truth stays unchanged."""
+    toward = (math.cos(ROBOT_DIRECTION_RAD), math.sin(ROBOT_DIRECTION_RAD))
+    specs = _window_faults()
     for size in JUMPS_M:
         for sign, word in ((1.0, "toward"), (-1.0, "away")):
             specs.append((f"jump {size:g} m {word}", _faults(
@@ -149,8 +196,54 @@ def fault_episodes(seed: int) -> list[dict]:
             # Away from the robot: the measured person seems farther than it is.
             specs.append((f"bias {size:g} m away #{repeat}", _faults(
                 bias_x=round(-size * toward[0], 6), bias_y=round(-size * toward[1], 6))))
-    return [_episode(index, seed, faults=faults, label=label)
+    return [_episode(index, seed, faults=faults, label=label, repetition=repetition)
             for index, (label, faults) in enumerate(specs)]
+
+
+def _late_directions() -> tuple[tuple[str, tuple[float, float]], ...]:
+    """Return unit vectors relative to the line person -> robot (-60 deg here)."""
+    u = (math.cos(ROBOT_DIRECTION_RAD), math.sin(ROBOT_DIRECTION_RAD))
+    return (("toward", u), ("away", (-u[0], -u[1])), ("left", (-u[1], u[0])),
+            ("right", (u[1], -u[0])))
+
+
+def late_fault_episodes(seed: int, repetition: int = 0) -> list[dict]:
+    """Return the late-fault matrix (53): window faults, then late jumps and biases."""
+    specs = [(label, faults, "") for label, faults in _window_faults()]
+    for kind in ("jump", "bias"):
+        for word, (dx, dy) in _late_directions():
+            for size in LATE_SIZES_M:
+                x, y = round(size * dx, 6), round(size * dy, 6)
+                values = (dict(jump_at=0.0, jump_x=x, jump_y=y) if kind == "jump"
+                          else dict(bias_x=x, bias_y=y))
+                specs += [(f"late {kind} {size:g} m {word} #{repeat}", _faults(**values),
+                           LATE_PHASE) for repeat in range(LATE_REPEATS)]
+    # The right hand: fault-free, this episode is a handover (baseline #4).
+    return [_episode(index, seed, hand_side="right", faults=faults, label=label,
+                     repetition=repetition, fault_phase=phase)
+            for index, (label, faults, phase) in enumerate(specs)]
+
+
+SETS = {"baseline": baseline_episodes, "faults": fault_episodes,
+        "faults_late": late_fault_episodes}
+
+
+def select_episodes(set_name: str, seed: int, repetitions: list[int], rule_version: int,
+                    scan_check: str, only: Optional[list[int]] = None) -> list[dict]:
+    """Return the set's episodes per repetition, with the run's rule version and scan check."""
+    return [{**episode, "rule_version": rule_version, "scan_check": scan_check}
+            for repetition in repetitions for episode in SETS[set_name](seed, repetition)
+            if only is None or episode["episode_id"] in only]
+
+
+def log_tag(episode: dict) -> str:
+    """Return the episode's name in log file names: index, _r<repetition>, _a<attempt>."""
+    tag = str(episode["episode_id"])
+    if episode.get("repetition"):
+        tag += f"_r{episode['repetition']}"
+    if episode.get("attempt"):
+        tag += f"_a{episode['attempt']}"
+    return tag
 
 
 def _literal(value) -> str:
@@ -164,9 +257,11 @@ def _literal(value) -> str:
 def launch_arguments(episode: dict, results_file: Path, use_nav: bool) -> list[str]:
     """Return the handover_baseline.launch.py arguments of `episode`."""
     keys = ("episode_id", "seed", "facing_yaw", "hand_side", "hand_extends", "reaction_delay",
-            "facing_change", "faults")
+            "facing_change", "faults", "rule_version", "scan_check", "repetition", "attempt")
+    # An empty fault_phase is the launch's default: `name:=` is not passed.
+    phase = [f"fault_phase:={episode['fault_phase']}"] if episode.get("fault_phase") else []
     return ["execute:=true", f"use_nav:={_literal(use_nav)}",
-            *(f"{key}:={_literal(episode[key])}" for key in keys),
+            *(f"{key}:={_literal(episode[key])}" for key in keys), *phase,
             f"results_file:={results_file}"]
 
 
@@ -201,9 +296,9 @@ def controllers_ready(text: str) -> bool:
 
 def episode_environment(index: int, base: Optional[dict] = None) -> dict:
     """Own ROS domain, local-only DDS and own gz partition for episode `index`."""
-    domain = DOMAIN_BASE + index
-    if domain > MAX_DOMAIN:
-        raise ValueError(f"episode {index}: ROS domain {domain} above {MAX_DOMAIN}")
+    if index < 0:
+        raise ValueError(f"episode index must not be negative, got {index}")
+    domain = DOMAIN_BASE + index % DOMAIN_COUNT
     env = dict(os.environ if base is None else base)
     partition = f"handover_batch_{index}"
     env.update(ROS_DOMAIN_ID=str(domain), ROS_LOCALHOST_ONLY="1", IGN_PARTITION=partition,
@@ -218,6 +313,25 @@ def gazebo_running() -> bool:
     """Whether an `ign gazebo` process exists (its command line starts with it)."""
     return subprocess.run(["pgrep", "-f", "^ign gazebo"], stdout=subprocess.DEVNULL,
                           check=False).returncode == 0
+
+
+def ros_nodes(env: dict) -> list[str]:
+    """Return the ROS nodes `ros2 node list` sees in `env`'s domain (not its own CLI)."""
+    listing = subprocess.run(["ros2", "node", "list", "--no-daemon"], env=env,
+                             capture_output=True, text=True, timeout=60, check=False).stdout
+    return [line.strip() for line in listing.splitlines()
+            if line.strip().startswith("/") and not line.strip().startswith("/_ros2cli")]
+
+
+def _check_clean(env: dict) -> None:
+    """Raise RuntimeError while an `ign gazebo` server runs or the domain has nodes."""
+    if gazebo_running():
+        raise RuntimeError("an `ign gazebo` server is running: stop it first "
+                           "(kill -INT <pid>, then kill -KILL <pid>)")
+    nodes = ros_nodes(env)
+    if nodes:
+        raise RuntimeError(f"ROS domain {env.get('ROS_DOMAIN_ID')} already has nodes "
+                           f"({', '.join(nodes[:5])}): stop them first")
 
 
 def session_pids(session: int) -> list[int]:
@@ -300,100 +414,240 @@ def _wait_controllers(env: dict, process: subprocess.Popen, timeout: float) -> b
     return False
 
 
-def failed_row(episode: dict, results_file: Path, outcome: str) -> None:
-    """Append a row with `outcome` and no metrics (the recorder never ran)."""
+@functools.lru_cache(maxsize=1)
+def load_recorder():
+    """Load scripts/handover_recorder.py by path (its EpisodeMetrics and write_row)."""
     spec = importlib.util.spec_from_file_location(
         "handover_recorder", PKG / "scripts" / "handover_recorder.py")
     recorder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(recorder)
+    return recorder
+
+
+def episode_row(episode: dict, outcome: str) -> dict:
+    """Return the row of `episode` with `outcome` and no metrics, as the recorder would."""
+    recorder = load_recorder()
     info = recorder.EpisodeInfo(
         episode_id=episode["episode_id"], seed=episode["seed"],
         facing_deg=math.degrees(episode["facing_yaw"]), hand_side=episode["hand_side"],
         hand_extends=episode["hand_extends"], reaction_delay=tuple(episode["reaction_delay"]),
         facing_change_deg=math.degrees(episode["facing_change"]),
-        faults=tuple(episode["faults"]))
+        faults=tuple(episode["faults"]), rule_version=episode.get("rule_version", 1),
+        repetition=episode.get("repetition", 0), attempt=episode.get("attempt", 0),
+        fault_phase=episode.get("fault_phase", ""),
+        scan_check=episode.get("scan_check", recorder.EpisodeInfo.scan_check))
     row = recorder.EpisodeMetrics(recorder.core.default_config()).row(info)
-    row["outcome"] = outcome
-    recorder.write_row(results_file, row)
+    return {**row, "outcome": outcome}
 
 
-def run_episode(index: int, episode: dict, out: Path, use_nav: bool) -> str:
-    """Run one episode in a fresh sim; return 'ok', 'bringup_failed' or 'episode_failed'."""
+def failed_row(episode: dict, results_file: Path, outcome: str) -> None:
+    """Append a row with `outcome` and no metrics (the recorder never ran, or wrote none)."""
+    load_recorder().write_row(results_file, episode_row(episode, outcome))
+
+
+def read_rows(results_file: Path) -> list[dict]:
+    """Return the rows of a results CSV; [] while it does not exist."""
+    if not Path(results_file).exists():
+        return []
+    with Path(results_file).open(newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def prefix_failure(row: dict) -> bool:
+    """
+    Return whether the row failed before TRANSIT (no duration) or in the bringup.
+
+    Not when its fault fired (a stop latency was measured): a dropout to the end
+    can stop the base for good before TRANSIT, and that is the fault's outcome.
+    """
+    outcome = row.get("outcome", "")
+    if row.get("fault_stop_latency_sec"):
+        return False
+    return outcome == "bringup_failed" or (outcome in PREFIX_OUTCOMES
+                                           and not row.get("duration_sec"))
+
+
+def _same_episode(row: dict, episode: dict) -> bool:
+    # Old rows lack the Stage 0.5 columns: rule version 1, repetition 0, no fault phase.
+    return (row.get("episode_id") == str(episode["episode_id"])
+            and row.get("seed") == str(episode["seed"])
+            and (row.get("fault_phase") or "") == (episode.get("fault_phase") or "")
+            and (row.get("repetition") or "0") == str(episode.get("repetition", 0))
+            and (row.get("rule_version") or "1") == str(episode.get("rule_version", 1)))
+
+
+def next_attempt(rows: list[dict], episode: dict) -> Optional[int]:
+    """Return the attempt to run next for `episode`, or None when its rows finish it."""
+    mine = [row for row in rows if _same_episode(row, episode)]
+    if any(not prefix_failure(row) for row in mine):
+        return None
+    done = {int(row.get("attempt") or 0) for row in mine}
+    return next((attempt for attempt in range(MAX_ATTEMPTS) if attempt not in done), None)
+
+
+def _has_row(rows: list[dict], episode: dict) -> bool:
+    return any(_same_episode(row, episode)
+               and int(row.get("attempt") or 0) == episode["attempt"] for row in rows)
+
+
+def clean_after(env: dict) -> None:
+    """
+    Stop the domain's ros2 daemon and clean zombie Fast DDS shared memory.
+
+    `ros2 control list_controllers` (no --no-daemon option) leaves a daemon in
+    every domain, and a sim stopped with SIGKILL leaves shared-memory segments;
+    with them domain 53 lost all discovery for hours (Gazebo, 2026-11-26).
+    `fastdds shm clean` removes only segments no live process holds.
+    """
+    for command in (["ros2", "daemon", "stop"], ["sh", FASTDDS, "shm", "clean"]):
+        try:
+            subprocess.run(command, env=env, capture_output=True, timeout=60, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"cleanup '{' '.join(command)}' failed: {error}", flush=True)
+
+
+def _bringup_ready(env: dict, bringup: subprocess.Popen, log_path: Path) -> Optional[str]:
+    """None when the bringup can run an episode, else why it cannot."""
+    if not _wait_controllers(env, bringup, BRINGUP_TIMEOUT_SEC):
+        return "controllers not ready"
+    return _wait_grasp_manager(log_path, bringup, GRASP_READY_TIMEOUT_SEC)
+
+
+def _run_launch(command: list[str], env: dict, log_path: Path) -> Optional[int]:
+    """Run the episode's launch in its own session; its exit code, None after a timeout."""
+    with log_path.open("w") as log:
+        # Its own session: on a timeout or Ctrl-C every node of the episode gets
+        # SIGINT, so the recorder can still write its row.
+        run = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT,
+                               start_new_session=True)
+        try:
+            return run.wait(timeout=EPISODE_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            stop_group(run)
+
+
+def run_episode(index: int, episode: dict, out: Path, use_nav: bool,
+                problems: Optional[list[str]] = None) -> str:
+    """
+    Run one episode in a fresh sim; return 'ok', 'bringup_failed' or 'episode_failed'.
+
+    Why a bringup was unusable is appended to `problems`. 'ok' is the launch's
+    exit code only: the episode's row says how it went.
+    """
     env = episode_environment(index)
-    results = out / "episodes.csv"
+    results, tag = out / RESULTS_NAME, log_tag(episode)
     for attempt in range(1, BRINGUP_ATTEMPTS + 1):
-        if gazebo_running():
-            raise RuntimeError("an `ign gazebo` server is running: stop it first "
-                               "(kill -INT <pid>, then kill -KILL <pid>)")
-        log_path = out / f"sim_{index}.log"
+        _check_clean(env)
+        log_path = out / f"sim_{tag}.log"
         if log_path.exists():
-            log_path.rename(out / f"sim_{index}.attempt{attempt - 1}.log")
+            log_path.rename(out / f"sim_{tag}.attempt{attempt - 1}.log")
         with log_path.open("w") as log:
             bringup = subprocess.Popen(bringup_command(use_nav), env=env, stdout=log,
                                        stderr=subprocess.STDOUT, start_new_session=True)
             try:
-                if not _wait_controllers(env, bringup, BRINGUP_TIMEOUT_SEC):
-                    print(f"[{index}] bringup attempt {attempt}: controllers not ready",
-                          flush=True)
-                    continue
-                problem = _wait_grasp_manager(log_path, bringup, GRASP_READY_TIMEOUT_SEC)
-                if problem:
-                    print(f"[{index}] bringup attempt {attempt}: {problem}", flush=True)
-                    continue
-                with (out / f"episode_{index}.log").open("w") as episode_log:
-                    # Its own session: on a timeout or Ctrl-C every node of the
-                    # episode gets SIGINT, so the recorder can still write its row.
-                    run = subprocess.Popen(episode_command(episode, results, use_nav),
-                                           env=env, stdout=episode_log,
-                                           stderr=subprocess.STDOUT, start_new_session=True)
-                    try:
-                        code = run.wait(timeout=EPISODE_TIMEOUT_SEC)
-                    except subprocess.TimeoutExpired:
-                        code = None
-                    finally:
-                        stop_group(run)
-                return "ok" if code == 0 else "episode_failed"
+                problem = _bringup_ready(env, bringup, log_path)
+                if problem is None:
+                    code = _run_launch(episode_command(episode, results, use_nav), env,
+                                       out / f"episode_{tag}.log")
+                    return "ok" if code == 0 else "episode_failed"
             finally:
                 stop_group(bringup)
+                clean_after(env)
+        print(f"[{tag}] bringup attempt {attempt}: {problem}", flush=True)
+        if problems is not None:
+            problems.append(problem)
     failed_row(episode, results, "bringup_failed")
     return "bringup_failed"
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def run_with_retry(episode: dict, out: Path, use_nav: bool, problems: list[str],
+                   resume: bool) -> str:
+    """Run `episode`, then once more after a prefix failure; the last run's result."""
+    results = out / RESULTS_NAME
+    attempt = next_attempt(read_rows(results), episode) if resume else 0
+    result = "skipped"
+    while attempt is not None:
+        run = {**episode, "attempt": attempt}
+        print(f"[{log_tag(run)}] {episode['label']} ...", flush=True)
+        started = time.time()
+        result = run_episode(episode["episode_id"], run, out, use_nav, problems)
+        if not _has_row(read_rows(results), run):
+            failed_row(run, results, "aborted")  # the recorder wrote no row
+        print(f"[{log_tag(run)}] {result} after {time.time() - started:.0f} s", flush=True)
+        attempt = next_attempt(read_rows(results), episode)
+    return result
+
+
+def summary(rows: list[dict], problems: list[str]) -> list[str]:
+    """Lines: episodes and rows, bringup retries by reason, prefix failures, retries delivered."""
+    episodes = {(r.get("episode_id"), r.get("repetition") or "0", r.get("rule_version") or "1")
+                for r in rows}
+    prefix = Counter(r.get("failed_step") or r.get("outcome") for r in rows
+                     if prefix_failure(r))
+    delivered = sum(1 for r in rows if (r.get("attempt") or "0") != "0"
+                    and r.get("outcome") in DELIVERED)
+
+    def counts(counter: Counter) -> str:
+        return ", ".join(f"{key}: {n}" for key, n in sorted(counter.items())) or "none"
+
+    return [f"{len(episodes)} episodes, {len(rows)} rows",
+            f"bringup retries: {counts(Counter(problems))}",
+            f"prefix failures: {counts(prefix)}",
+            f"retries that then delivered: {delivered}"]
+
+
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run seeded handover baseline episodes.")
-    parser.add_argument("--set", choices=("baseline", "faults"), default="baseline")
+    parser.add_argument("--set", choices=sorted(SETS), default="baseline")
     parser.add_argument("--out", type=Path, default=Path.home() / ".ros" / "handover_results")
     # Scripted legs by default: Nav2 did not reach a reversing goal (see the doc).
     parser.add_argument("--use-nav", choices=("true", "false"), default="false")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--only", type=int, nargs="*", default=None,
                         help="episode indices to run (default: all)")
+    parser.add_argument("--rule-version", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--repetitions", type=int, nargs="+", default=[0],
+                        help="repetitions to run (seed + repetition x 100000)")
+    parser.add_argument("--scan-check", choices=("off", "observe", "enforce"),
+                        default="enforce")
+    parser.add_argument("--resume", action="store_true",
+                        help="skip episodes the results file already finishes")
     parser.add_argument("--dry-run", action="store_true", help="print the commands only")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    """Run the selected episodes; 1 when one of them did not end cleanly."""
+    args = _parser().parse_args(argv)
+    if any(r < 0 for r in args.repetitions):
+        raise SystemExit("--repetitions must not be negative")
     use_nav = args.use_nav == "true"
-    episodes = (baseline_episodes if args.set == "baseline" else fault_episodes)(args.seed)
-    selected = [e for e in episodes if args.only is None or e["episode_id"] in args.only]
+    episodes = select_episodes(args.set, args.seed, args.repetitions, args.rule_version,
+                               args.scan_check, args.only)
     out = args.out.expanduser()
     if args.dry_run:
-        for episode in selected:
-            print(f"# {episode['episode_id']}: {episode['label']}")
+        for episode in episodes:
+            print(f"# {log_tag(episode)}: {episode['label']}")
             print(" ".join(bringup_command(use_nav)))
-            print(" ".join(episode_command(episode, out / "episodes.csv", use_nav)))
+            print(" ".join(episode_command(episode, out / RESULTS_NAME, use_nav)))
         return 0
     out.mkdir(parents=True, exist_ok=True)
-    failures = []
-    for episode in selected:
-        index = episode["episode_id"]
-        print(f"[{index}] {episode['label']} ...", flush=True)
-        started = time.time()
-        result = run_episode(index, episode, out, use_nav)
-        print(f"[{index}] {result} after {time.time() - started:.0f} s", flush=True)
-        if result != "ok":
-            failures.append((index, result))
-    print(f"{len(selected) - len(failures)} of {len(selected)} episodes ran to the end; "
-          f"rows in {out / 'episodes.csv'}")
-    for index, result in failures:
-        print(f"  episode {index}: {result}")
+    try:
+        load_recorder().check_results_file(out / RESULTS_NAME)
+    except ValueError as error:  # before any episode: an old file would lose every row
+        raise SystemExit(f"{error} (another --out directory)") from error
+    problems, failures = [], []
+    for episode in episodes:
+        result = run_with_retry(episode, out, use_nav, problems, args.resume)
+        if result not in ("ok", "skipped"):
+            failures.append((log_tag(episode), result))
+    for line in summary(read_rows(out / RESULTS_NAME), problems):
+        print(line)
+    print(f"rows in {out / RESULTS_NAME}")
+    for tag, result in failures:
+        print(f"  episode {tag}: {result}")
     return 1 if failures else 0
 
 

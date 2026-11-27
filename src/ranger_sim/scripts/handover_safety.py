@@ -27,6 +27,13 @@ the order ~/state names them:
   (d) stop distance: 0 while the base footprint (/odom) is within
       stop_distance of the measured person capsule (no /odom, or /odom older
       than robot_state_timeout: 0 too)
+  (e) scan_check enforce (Stage 0.5, scripts/handover_scan.py): 0 while
+      /scan (nav_scan_link) is stale, shows an unexplained object inside the
+      stop distance, or an object where no person is measured; after a jump
+      the hold ends only when the scan agrees again (BLIND, and nothing where
+      the measured person should show, never release it). observe: computed
+      and published on ~/scan_state (latched, on change), never limits; off:
+      no /scan subscription (Stage 0)
   and 0 until base_handover_gate has confirmed it is governed.
 
 Release permit ~/release (std_srvs/Trigger): success only when the measured
@@ -39,7 +46,9 @@ decision maker and audited by handover_recorder (viol_release).
 
 ~/state (String, latched, on change): OK, STOP: <first reason>, or
 REJECTED: <why> for a refused target. A quiet decision maker (no fresh
-request) gives scale 0 but is not a STOP. At start the node asks
+request) gives scale 0 but is not a STOP; ~/scale_reason (String, latched,
+on change, logged) names the first reason of every final scale, that one
+included, and is empty when the request passes. At start the node asks
 base_handover_gate to be governed (~/set_governed, retried once per second);
 on exit (Ctrl-C, SIGTERM, failure; the signals only set a flag) it
 publishes scale 0 once, removes the Nav2 limit (0.0) and ungoverns the gate.
@@ -60,24 +69,26 @@ from nav_msgs.msg import Odometry
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from std_msgs.msg import Bool, Float64, String
+from sensor_msgs.msg import LaserScan
 from std_srvs.srv import SetBool, Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
 
-def _load_core():
+def _load_sibling(name: str):
     # resolve(): with --symlink-install this file is a link into the source tree.
-    path = Path(__file__).resolve().with_name("handover_core.py")
-    spec = importlib.util.spec_from_file_location("handover_core", path)
+    path = Path(__file__).resolve().with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-core = _load_core()
+core = _load_sibling("handover_core")
+scan = _load_sibling("handover_scan")
 
 # Defaults of the node parameters of the same name (config/handover.yaml).
 RATE_HZ = 20.0
@@ -97,6 +108,8 @@ MPC_STATE_TOPIC = "/whole_body_mpc/state"
 GATE_SCALE_TOPIC = "/base_handover_gate/speed_scale"
 GATE_GOVERN_SERVICE = "/base_handover_gate/set_governed"
 SPEED_LIMIT_TOPIC = "/speed_limit"
+SCAN_TOPIC, SCAN_FRAME = "/scan", "nav_scan_link"
+OFF, OBSERVE, ENFORCE = core.SCAN_CHECKS
 REACHED = "REACHED"
 OK, STOP, REJECTED = "OK", "STOP: ", "REJECTED: "
 REASON_HEIGHT = "tcp above the height cap"
@@ -127,8 +140,13 @@ class SafetyRules:
 
     def __init__(self, cfg, request_timeout: float, take_fresh_sec: float,
                  robot_state_timeout: float = ROBOT_STATE_TIMEOUT_SEC,
-                 place_height_tolerance: float = PLACE_HEIGHT_TOLERANCE_M) -> None:
+                 place_height_tolerance: float = PLACE_HEIGHT_TOLERANCE_M,
+                 scan_mode: str = OFF, scan_cfg: Optional["scan.ScanConfig"] = None) -> None:
+        core.check_choice("scan_check", scan_mode, core.SCAN_CHECKS)
         self._cfg = cfg
+        self._scan_mode = scan_mode
+        self._scan_cfg = scan_cfg if scan_cfg is not None else scan.default_scan_config()
+        self._scan = scan.ScanCheck(self._scan_cfg)
         self._request_timeout = request_timeout
         self._take_fresh = take_fresh_sec
         self._robot_timeout = robot_state_timeout
@@ -157,6 +175,30 @@ class SafetyRules:
         """Take the TCP height in odom and its TF stamp (None: no transform)."""
         self._tcp = None if z is None else (z, stamp_sec)
 
+    def update_scan(self, laser: "scan.Scan", receipt_sec: float) -> None:
+        """
+        Take a scan received at `receipt_sec` (ignored with scan_check off or without /odom).
+
+        Explained against the measured person; in enforce, a jump hold that has run
+        out ends at the first scan that confirms agreement.
+        """
+        if self._scan_mode == OFF or self._base is None:
+            return
+        view = scan.classify(laser, self._base[0], self._person, self._cfg, self._scan_cfg)
+        self._scan.update(view, receipt_sec)
+        if (self._jump_until is not None and receipt_sec > self._jump_until
+                and self._scan.agrees(receipt_sec)):
+            self._jump_until = None
+
+    def scan_state(self, now: float) -> str:
+        """Return the scan check's state (OFF with scan_check off)."""
+        return scan.OFF if self._scan_mode == OFF else self._scan.state(now)
+
+    @property
+    def scan_view(self) -> Optional["scan.ScanView"]:
+        """Return the latest scan's view (None before one, or with scan_check off)."""
+        return self._scan.view
+
     def update_request(self, scale: float, now: float) -> None:
         """Take the requested scale: clamped to [0, 1], NaN = 0."""
         value = min(1.0, max(0.0, scale)) if math.isfinite(scale) else 0.0
@@ -170,7 +212,10 @@ class SafetyRules:
                                         self._cfg)
 
     def _jumping(self, now: float) -> bool:
-        return self._jump_until is not None and now <= self._jump_until
+        if self._jump_until is None:
+            return False
+        # Enforced, the hold ends only when a scan agrees again (update_scan clears it).
+        return now <= self._jump_until or self._scan_mode == ENFORCE
 
     def _person_stale(self, now: float) -> bool:
         if self._person is None:
@@ -196,6 +241,10 @@ class SafetyRules:
             return 0.0, REASON_NO_ODOM
         if clearance < self._cfg.stop_distance:
             return 0.0, REASON_DISTANCE
+        if self._scan_mode == ENFORCE:
+            reason = self._scan.reason(now)
+            if reason:
+                return 0.0, reason
         if self._request is None or not _fresh(self._request[1], now, self._request_timeout):
             return 0.0, REASON_REQUEST
         return self._request[0], ""
@@ -255,6 +304,14 @@ class HandoverSafety(Node):
         self._gate_scale_pub = self.create_publisher(Float64, GATE_SCALE_TOPIC, 10)
         self._limit_pub = self.create_publisher(SpeedLimit, SPEED_LIMIT_TOPIC, SPEED_LIMIT_QOS)
         self._state_pub = self.create_publisher(String, "~/state", LATCHED_QOS)
+        self._reason: Optional[str] = None
+        self._reason_pub = self.create_publisher(String, "~/scale_reason", LATCHED_QOS)
+        self._scan_state: Optional[str] = None
+        self._scan_warned = False
+        if self._scan_mode != OFF:
+            self._scan_state_pub = self.create_publisher(String, "~/scan_state", LATCHED_QOS)
+            self.create_subscription(LaserScan, SCAN_TOPIC, self._on_scan,
+                                     qos_profile_sensor_data)
         sub = self.create_subscription
         sub(PoseStamped, "/person/measured/body_pose", self._on_body, 10)
         sub(Bool, "/person/measured/take", self._on_take, 10)
@@ -290,10 +347,19 @@ class HandoverSafety(Node):
             if not value > 0.0:
                 raise ValueError(f"{name} must be positive, got {value}")
         self._limit_period = positive["speed_limit_period"]
+        self._scan_mode, scan_cfg = self._declare_scan()
         self._rules = SafetyRules(self._cfg, positive["request_timeout"],
                                   positive["take_fresh_sec"], positive["robot_state_timeout"],
-                                  positive["place_height_tolerance"])
+                                  positive["place_height_tolerance"], self._scan_mode, scan_cfg)
         return 1.0 / positive["rate"]
+
+    def _declare_scan(self) -> tuple[str, "scan.ScanConfig"]:
+        """Declare and check scan_check and the scan check's thresholds."""
+        p = self.declare_parameter
+        mode = p("scan_check", ENFORCE).value
+        core.check_choice("scan_check", mode, core.SCAN_CHECKS)
+        values = {key: p(key, value).value for key, value in scan.SCAN_DEFAULTS.items()}
+        return mode, scan.scan_config_from_parameters(values)
 
     def _now(self) -> float:
         """Node clock (sim time in the sim) in seconds."""
@@ -319,6 +385,17 @@ class HandoverSafety(Node):
         pose = msg.pose.pose
         base = (pose.position.x, pose.position.y, _yaw_of(pose.orientation))
         self._rules.update_base(base if all(map(math.isfinite, base)) else None, self._now())
+
+    def _on_scan(self, msg: LaserScan) -> None:
+        if msg.header.frame_id.lstrip("/") != SCAN_FRAME:
+            if not self._scan_warned:
+                self.get_logger().warn(f"scan in frame '{msg.header.frame_id}', not "
+                                       f"'{SCAN_FRAME}': dropped (the check sees no scan)")
+            self._scan_warned = True
+            return
+        self._rules.update_scan(scan.Scan(tuple(msg.ranges), msg.angle_min,
+                                          msg.angle_increment, msg.range_min, msg.range_max),
+                                self._now())
 
     def _on_scale_request(self, msg: Float64) -> None:
         self._rules.update_request(msg.data, self._now())
@@ -369,6 +446,28 @@ class HandoverSafety(Node):
         self._state = state
         self._state_pub.publish(String(data=state))
 
+    def _publish_scan_state(self, now: float) -> None:
+        """~/scan_state on change, logged with what the latest scan showed."""
+        state = self._rules.scan_state(now)
+        if self._scan_mode == OFF or state == self._scan_state:
+            return
+        view = self._rules.scan_view
+        seen = "" if view is None else (
+            f" (person {view.person}, strangers {view.stranger} [{view.strangers_in_zone} near "
+            f"the person, box {view.stranger_box}], near {view.near}, static {view.static}, "
+            f"own {view.own}, blind {view.blind}, expected {view.expected})")
+        self.get_logger().info(f"scan {self._scan_state or 'START'} -> {state}{seen}")
+        self._scan_state = state
+        self._scan_state_pub.publish(String(data=state))
+
+    def _set_reason(self, reason: str) -> None:
+        """~/scale_reason on change: the first reason of the final scale, '' when none."""
+        if reason == self._reason:
+            return
+        self.get_logger().info(f"scale reason: '{self._reason or ''}' -> '{reason}'")
+        self._reason = reason
+        self._reason_pub.publish(String(data=reason))
+
     def _publish_scale(self, scale: float) -> None:
         self._mpc_scale_pub.publish(Float64(data=float(scale)))
         self._gate_scale_pub.publish(Float64(data=float(scale)))
@@ -415,6 +514,9 @@ class HandoverSafety(Node):
             self._publish_limit(percentage, now)
         # A request timeout is not a stop of the safety layer: the decision maker is quiet.
         self._set_state(STOP + reason if reason and reason != REASON_REQUEST else OK)
+        # ~/state hides that case; this names it (Stage 0.5, the slow-base diagnosis).
+        self._set_reason(reason)
+        self._publish_scan_state(now)
 
     def release_gate(self) -> None:
         """Stop once, remove the Nav2 limit and ungovern the gate (exit path, best effort)."""
@@ -436,6 +538,7 @@ SPIN_PERIOD_SEC = 0.1
 
 
 def main() -> None:
+    """Run handover_safety until Ctrl-C / SIGTERM, then release the gate."""
     # The signals only set a flag (handover_core.run_until_signal): release_gate()
     # still has to call the gate's service on an intact executor.
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)

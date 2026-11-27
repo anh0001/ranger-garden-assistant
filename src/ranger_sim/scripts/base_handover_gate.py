@@ -28,8 +28,9 @@ Governed mode (docs/sim_handover_baseline.md): ~/set_governed (SetBool,
 true) makes ~/speed_scale (std_msgs/Float64, [0, 1]) a hard limit. Without a
 scale fresher than speed_scale_timeout, or with a scale <= 0, the gate sends
 zeros in every mode. Otherwise NAVIGATE clamps the linear speed to
-nav_max_speed x scale and scales the whole twist (rotation included) by the
-same ratio; MANIPULATE caps at manip_max_speed x scale. A clamp, not a
+nav_max_speed x scale and |wz| to nav_max_yaw_rate x scale, scaling the
+whole twist by the smaller ratio (a turn in place is slowed too);
+MANIPULATE caps at manip_max_speed x scale. A clamp, not a
 multiplier: a twist already planned under the scaled bound passes unchanged.
 Ungoverned (the default) the scale is ignored and the gate is as above. A
 governor that died without releasing leaves the base stopped until
@@ -63,6 +64,9 @@ ODOM_TIMEOUT_SEC = 0.5  # older /odom is missing: the settle wait restarts
 # (config/wbmpc.yaml base_speed): a legal MPC command is never scaled.
 MANIP_MAX_SPEED_MPS = 0.15
 NAV_MAX_SPEED_MPS = 0.26  # config/nav2_sim.yaml FollowPath vx_max
+# Governed only: pick_place_demo's BASE_MAX_YAW_RATE. A footprint corner (0.47 m out)
+# then moves at most as fast as the translation limit allows near the person.
+NAV_MAX_YAW_RATE_RPS = 0.5
 SPEED_SCALE_TIMEOUT_SEC = 0.5  # governed: an older scale is a stop
 PUBLISH_RATE_HZ = 50.0  # the motion adapter's publish_rate
 NAV_TOPIC = "/cmd_vel"  # Nav2 / scripted demos
@@ -90,13 +94,14 @@ def _finite(twist: Twist2D) -> bool:
     return all(math.isfinite(value) for value in twist)
 
 
-def _clamp_linear(twist: Twist2D, limit: float) -> Twist2D:
-    """`twist` scaled as a whole so that its linear speed is at most `limit`."""
+def _clamp_linear(twist: Twist2D, limit: float, yaw_limit: float = math.inf) -> Twist2D:
+    """`twist` scaled as a whole: linear speed at most `limit`, |wz| at most `yaw_limit`."""
     vx, vy, wz = twist
     speed = math.hypot(vx, vy)
-    if speed <= limit:
+    ratio = min(limit / speed if speed > limit else 1.0,
+                yaw_limit / abs(wz) if abs(wz) > yaw_limit else 1.0)
+    if ratio >= 1.0:
         return twist
-    ratio = limit / speed
     return vx * ratio, vy * ratio, wz * ratio
 
 
@@ -120,11 +125,13 @@ class HandoverGate:
         cmd_timeout_sec: float,
         manip_max_speed_mps: float,
         nav_max_speed_mps: float = NAV_MAX_SPEED_MPS,
+        nav_max_yaw_rate_rps: float = NAV_MAX_YAW_RATE_RPS,
     ) -> None:
         if min(settle_sec, still_linear_mps, still_angular_rps, cmd_timeout_sec,
-               manip_max_speed_mps, nav_max_speed_mps) <= 0.0:
+               manip_max_speed_mps, nav_max_speed_mps, nav_max_yaw_rate_rps) <= 0.0:
             raise ValueError("every HandoverGate setting must be positive")
         self._nav_max_speed = nav_max_speed_mps
+        self._nav_max_yaw_rate = nav_max_yaw_rate_rps
         self._settle_sec = settle_sec
         self._still_linear = still_linear_mps
         self._still_angular = still_angular_rps
@@ -191,13 +198,17 @@ class HandoverGate:
         Twist for the motion adapter from the latest nav and manip twists.
 
         `scale` None: ungoverned. A number: the governed speed scale; <= 0
-        (or NaN) stops every mode, otherwise it lowers the speed limits.
+        (or NaN) stops every mode, otherwise it lowers the speed limits
+        (NAVIGATE: the linear speed and the turn rate, as one twist).
         """
         if scale is not None and not scale > 0.0:
             return ZERO_TWIST
         if self._mode is Mode.NAVIGATE:
             twist = self._fresh(nav, now_sec)
-            return twist if scale is None else _clamp_linear(twist, self._nav_max_speed * scale)
+            if scale is None:
+                return twist
+            return _clamp_linear(twist, self._nav_max_speed * scale,
+                                 self._nav_max_yaw_rate * scale)
         if self._mode is Mode.SETTLING:
             return ZERO_TWIST
         vx, vy, _ = self._fresh(manip, now_sec)
@@ -245,6 +256,7 @@ class BaseHandoverGate(Node):
             "still_angular": p("still_angular", STILL_ANGULAR_RPS).value,
             "manip_max_speed": p("manip_max_speed", MANIP_MAX_SPEED_MPS).value,
             "nav_max_speed": p("nav_max_speed", NAV_MAX_SPEED_MPS).value,
+            "nav_max_yaw_rate": p("nav_max_yaw_rate", NAV_MAX_YAW_RATE_RPS).value,
             "speed_scale_timeout": p("speed_scale_timeout", SPEED_SCALE_TIMEOUT_SEC).value,
         }
         self._nav_topic = p("nav_topic", NAV_TOPIC).value
@@ -259,6 +271,7 @@ class BaseHandoverGate(Node):
         self._gate = HandoverGate(
             positive["settle_sec"], positive["still_linear"], positive["still_angular"],
             positive["cmd_timeout"], positive["manip_max_speed"], positive["nav_max_speed"],
+            positive["nav_max_yaw_rate"],
         )
         return rate
 

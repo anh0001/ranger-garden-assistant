@@ -35,9 +35,14 @@ install(PROGRAMS
 )
 # Loaded by path by the nodes next to them (no rclpy); not nodes.
 # whole_body_mpc_core.py: casadi + numpy, for whole_body_mpc.py.
-# handover_core.py: geometry and rules of the handover baseline.
+# handover_core.py: geometry and rules of the handover baseline; handover_config.py:
+# its shared parameters (loaded by handover_core.py); handover_rules_v2.py: rule version 2;
+# handover_scan.py: handover_safety's scan check.
 install(FILES
+  scripts/handover_config.py
   scripts/handover_core.py
+  scripts/handover_rules_v2.py
+  scripts/handover_scan.py
   scripts/whole_body_mpc_core.py
   DESTINATION lib/${PROJECT_NAME}
 )
@@ -132,6 +137,13 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_handover_launch test/test_handover_launch.py
     ENV ${RANGER_SIM_TEST_ENV})
   ament_add_pytest_test(test_run_handover_batch test/test_run_handover_batch.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  # Stage 0.5: rule version 2, the scan check, the analysis of the results.
+  ament_add_pytest_test(test_handover_rules_v2 test/test_handover_rules_v2.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  ament_add_pytest_test(test_handover_scan test/test_handover_scan.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  ament_add_pytest_test(test_analyze_handover_results test/test_analyze_handover_results.py
     ENV ${RANGER_SIM_TEST_ENV})
   # Reach check of the standoffs against the MPC: skipped without casadi; ~1 min.
   ament_add_pytest_test(test_handover_reach test/test_handover_reach.py

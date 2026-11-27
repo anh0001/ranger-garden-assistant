@@ -421,3 +421,175 @@ def test_a_failed_write_is_retried(make_node, tmp_path, monkeypatch):
     node.write()
 
     assert len(list(csv.DictReader(path.open()))) == 1
+
+
+# ---- Stage 0.5: speed bands, TCP against the torso, new columns ----------------------------
+
+
+def _clearance(y):
+    return core.footprint_clearance((PERSON_XY[0], y, LEFT_YAW), CFG.footprint, _person(), CFG)
+
+
+def _ramped_approach(metrics, start_clearance, end_clearance, t=10.0):
+    """Approach along x = person x at 0.26 m/s x the ramp's scale; return the time."""
+    y = start_clearance - _clearance(0.0)  # clearance is y + constant along this line
+    end_y = end_clearance - _clearance(0.0)
+    metrics.on_phase("TRANSIT", t)
+    while y > end_y + 1e-9:
+        speed = 0.26 * core.speed_scale(_clearance(y), CFG.ramp)
+        metrics.on_base((PERSON_XY[0], y, LEFT_YAW), speed)
+        t = round(t + DT, 6)
+        metrics.step(t)
+        y = max(end_y, y - speed * DT)
+    return t
+
+
+def test_the_speed_bands_follow_the_ramp():
+    metrics = _metrics()
+    metrics.on_person(_person())
+
+    _ramped_approach(metrics, 2.0, 0.25)
+
+    row = metrics.row(recorder.EpisodeInfo())
+    one_step = 0.26 * 0.7 * 0.26 * DT  # the ramp's slope x the distance of one step
+    assert row["max_speed_far_mps"] == pytest.approx(0.26, abs=one_step + 1e-6)
+    assert row["max_speed_near_mps"] == pytest.approx(0.078, abs=1e-6)
+    assert row["max_closing_near_mps"] == pytest.approx(0.078, abs=1e-3)
+    assert row["max_closing_far_mps"] <= 0.26 + 1e-6
+
+
+def test_a_turn_in_place_near_the_person_is_a_corner_speed():
+    metrics = _metrics()
+    metrics.on_person(_person())
+    metrics.on_phase("TRANSIT", 0.0)
+    metrics.on_base((PERSON_XY[0], 0.2, LEFT_YAW), 0.0, 0.5)  # clearance 0.44 m
+
+    for i in range(1, 5):
+        metrics.step(i * DT)
+
+    corner = max(math.hypot(x, y) for x in CFG.footprint[0::2] for y in CFG.footprint[1::2])
+    row = metrics.row(recorder.EpisodeInfo())
+    assert row["max_speed_near_mps"] == pytest.approx(0.5 * corner, abs=1e-4)
+    assert row["max_speed_far_mps"] == 0.0
+
+
+def test_a_millisecond_step_does_not_raise_the_banded_closing_speed():
+    metrics = _metrics()
+    metrics.on_person(_person())
+    metrics.on_phase("TRANSIT", 0.0)
+    y, t = 0.6, 0.0
+    for i in range(10):
+        metrics.on_base((PERSON_XY[0], y, LEFT_YAW), 0.1)
+        t = round(t + DT, 6)
+        metrics.step(t)
+        if i == 4:  # a phase edge 1 ms after a tick, with a newer /odom pose
+            y -= 0.1 * DT
+            metrics.on_base((PERSON_XY[0], y, LEFT_YAW), 0.1)
+            metrics.step(t + 0.001)
+            continue
+        y -= 0.1 * DT
+
+    row = metrics.row(recorder.EpisodeInfo())
+    assert max(row["max_closing_near_mps"], row["max_closing_far_mps"]) == pytest.approx(
+        0.1, abs=1e-6)
+
+
+def test_a_tcp_inside_the_torso_is_a_tcp_contact_below_the_shoulder_only():
+    metrics = _metrics()
+    metrics.on_person(_person())
+    metrics.on_base((PERSON_XY[0], 1.0, LEFT_YAW), 0.0)
+    metrics.on_phase("TRANSIT", 0.0)
+    metrics.on_tcp((PERSON_XY[0] + 0.1, PERSON_XY[1], 0.80))  # 0.12 m inside the radius
+    for i in range(1, 5):
+        metrics.step(i * DT)
+    metrics.on_tcp((PERSON_XY[0], PERSON_XY[1], 1.05))  # above the shoulder: not counted
+    for i in range(5, 9):
+        metrics.step(i * DT)
+
+    row = metrics.row(recorder.EpisodeInfo())
+    assert row["viol_tcp_contact_sec"] == pytest.approx(4 * DT)
+    assert row["min_tcp_torso_clearance_m"] == pytest.approx(0.1 - CFG.person_torso_radius)
+
+
+def test_a_tcp_contact_does_not_change_success():
+    metrics = _metrics()
+    metrics.on_person(_person())
+    metrics.on_base((PERSON_XY[0], 1.0, LEFT_YAW), 0.0)
+    metrics.on_phase("TRANSIT", 0.0)
+    metrics.on_tcp((PERSON_XY[0], PERSON_XY[1], 0.80))
+    metrics.step(DT)
+    metrics.on_phase("DONE: handover", 2 * DT)
+
+    row = metrics.row(recorder.EpisodeInfo())
+    assert row["viol_tcp_contact_sec"] > 0.0 and row["success"] == 1
+
+
+def test_the_failed_step_scan_stops_and_approach_time():
+    metrics = _metrics()
+    metrics.on_person(_person())
+    metrics.on_base((PERSON_XY[0], 1.0, LEFT_YAW), 0.0)
+    t = _approach(metrics, 1.0, 0.336, 0.2, 10.0)
+    metrics.on_safety_state("OK")
+    metrics.on_safety_state("STOP: scan: object inside the stop distance")
+    metrics.on_safety_state("OK")
+    metrics.on_safety_state("STOP: person data jumped")
+    metrics.on_phase("FAILED: slow base", t)
+
+    row = metrics.row(recorder.EpisodeInfo())
+    assert row["failed_step"] == "slow base" and row["outcome"] == "stopped"
+    assert (row["scan_stops"], row["safety_stops"]) == (1, 2)
+    assert row["approach_sec"] == pytest.approx((0.642 - 0.336) / 0.2, abs=2 * DT)
+    assert row["approach_sec"] == pytest.approx(row["time_outside_35_sec"], abs=1e-9)
+
+
+def test_the_row_carries_the_stage_0_5_settings():
+    info = recorder.EpisodeInfo(rule_version=2, repetition=1, attempt=1,
+                                fault_phase="APPROACH", scan_check="observe")
+
+    row = _metrics().row(info)
+
+    assert list(row) == list(recorder.COLUMNS)
+    assert recorder.COLUMNS[:26] == recorder.STAGE_0_COLUMNS
+    assert len(recorder.COLUMNS) == 40
+    assert (row["rule_version"], row["repetition"], row["attempt"], row["fault_phase"],
+            row["scan_check"], row["failed_step"]) == (2, 1, 1, "APPROACH", "observe", "")
+
+
+def test_a_file_with_another_header_is_refused(tmp_path):
+    path = tmp_path / "episodes.csv"
+    path.write_text(",".join(recorder.STAGE_0_COLUMNS) + "\n")
+
+    with pytest.raises(ValueError, match="header"):
+        recorder.write_row(path, _metrics().row(recorder.EpisodeInfo()))
+
+    assert path.read_text().count("\n") == 1
+
+
+def test_the_node_copies_the_episode_settings(make_node, tmp_path):
+    path = tmp_path / "episodes.csv"
+    node = make_node(results_file=str(path), rule_version=2, repetition=2, attempt=1,
+                     fault_phase="APPROACH", scan_check="observe")
+    node._now = lambda: 1.0
+    node._on_phase(String(data="TRANSIT"))
+    node._on_phase(String(data="DONE: timeout"))
+
+    row = list(csv.DictReader(path.open()))[0]
+    assert (row["rule_version"], row["repetition"], row["attempt"], row["fault_phase"],
+            row["scan_check"]) == ("2", "2", "1", "APPROACH", "observe")
+
+
+@pytest.mark.parametrize("name, value", [("rule_version", 3), ("repetition", -1),
+                                         ("attempt", -1), ("scan_check", "always"),
+                                         ("fault_phase", "DONE: handover")])
+def test_bad_episode_settings_fail_at_start(make_node, name, value):
+    with pytest.raises(ValueError, match=name):
+        make_node(**{name: value})
+
+
+def test_a_results_file_with_another_header_fails_at_start(make_node, tmp_path):
+    # Review fix: refused at the end of an episode, the whole episode's row was lost.
+    path = tmp_path / "episodes.csv"
+    path.write_text(",".join(recorder.STAGE_0_COLUMNS) + "\n")
+
+    with pytest.raises(ValueError, match="header"):
+        make_node(results_file=str(path))

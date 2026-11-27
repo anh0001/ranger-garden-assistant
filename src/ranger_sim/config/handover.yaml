@@ -87,6 +87,18 @@
     arm_keepouts: [0.271, -1.06, 0.34, -0.66]
     table_top: [0.90, -1.20, 1.60, 0.60]       # world file, inline `table`
     table_keepouts: [1.111, -1.069, 1.480, -0.738]   # Tableware_01_001 (collision mesh)
+    # ---- rule version 2 and the recorder's TCP check (Stage 0.5) ----
+    # Version 2 also tries the offer shifted this far towards the measured hand's side;
+    # engineering: under the 0.18 m the resting hand sits beside the torso axis.
+    offer_side_shift: 0.10
+    # Version 2: shoulder -> offer (3D) at most this; the scripted person's take_reach
+    # 0.65 m less 0.05 m. Engineering.
+    offer_person_reach: 0.60
+    person_shoulder_offset: 0.18 # m beside the torso axis; the proxy's hand_rest side offset
+    person_shoulder_height: 1.00 # world z; person_proxy shoulder_height
+    # s: version 2 offers to a person who never reached after this long, and holds it for
+    # take_timeout_sec (when no table place is available). Engineering.
+    hand_wait_long_sec: 12.0
 
 person_proxy:
   ros__parameters:
@@ -105,6 +117,9 @@ person_proxy:
     seat_height: 0.435           # world z of the seat top (chair mesh)
     facing_change_delay: 1.0     # s after the robot first stood still nearby
     taken_object_pose: [1.00, -0.62, 0.801]   # world: a free spot on the table
+    # s over which a late bias (launch argument fault_phase set) grows from 0: 0.3 m then
+    # moves at most 0.06 m per 20 Hz sample, under max_body_jump. Engineering.
+    bias_ramp_sec: 0.25
     world_name: "small_house"
 
 handover_safety:
@@ -115,6 +130,31 @@ handover_safety:
     speed_limit_period: 1.0      # s between two repeats of the Nav2 speed limit
     robot_state_timeout: 0.5     # s: an older TCP transform or /odom is unknown: a stop
     place_height_tolerance: 0.05 # m: a place target's z off place_tcp_height is refused
+    # ---- scan check (Stage 0.5, scripts/handover_scan.py; launch argument scan_check) ----
+    # A software interlock in a simulation, not a safety-rated function. Rectangles the
+    # scan plane (odom z 0.63) cuts, read off the meshes: ChairA_01_001's armrests (2) and
+    # backrest, the table's end frames (the plane misses its top), Refrigerator_01_001,
+    # the south wall's face.
+    scan_static: [0.336, -1.093, 0.691, -1.037, 0.332, -0.681, 0.688, -0.620,
+                  0.271, -1.06, 0.352, -0.66, 1.082, -1.045, 1.418, 0.439,
+                  -1.273, -2.859, -0.228, -2.02, -0.30, -3.40, 2.60, -3.05]
+    # m: 3 sigma of the 0.01 m range noise + 0.01 m resolution + 0.01 m for rectangles
+    # read off meshes.
+    scan_static_tolerance: 0.05
+    # m: the static tolerance + 0.03 m of pose lag (0.5 rad/s x 1/15 s x 1 m).
+    scan_person_tolerance: 0.08
+    scan_self_margin: 0.03       # m: the arm crosses the plane 0.14 m inside the front edge
+    # rad: a fixed forward sector treated as unseen. 0: the arm's shadow is measured per
+    # scan instead (beams returning a point on the robot or under range_min are unseen).
+    # Measured in Gazebo (2026-11-26, Stage 0.5 scan survey): the shadow spans -17.5 to
+    # +18.6 deg in the carry pose, -17.5 to +9.5 deg while reaching, +-6.5 deg at the
+    # offer; the plan's 0.45 rad estimate left every standoff BLIND.
+    scan_blind_half_angle: 0.0
+    scan_range: 2.5              # m: ramp_far + 1 m
+    scan_zone_radius: 1.0        # m: the capsule plus an arm's length
+    scan_min_points: 3           # 1 deg rays are 1.7 cm apart at 1 m
+    scan_confirm: 2              # consecutive scans: 0.13 s at 15 Hz
+    scan_timeout: 0.5            # s: 7 scan periods
 
 handover_baseline:
   ros__parameters:
@@ -129,6 +169,10 @@ handover_baseline:
     # s (wall clock) per scripted base leg (use_nav false): the speed scale is 0.3 next
     # to the person, so pick_place_demo's 30 s is too short (Gazebo, 2026-11-25).
     drive_timeout: 90.0
+    # s (sim time) of the first scripted base leg, the pick's drive to the table: healthy
+    # 6.0 s in Gazebo, Stage 0's one slow base 48.8 s. Over it: FAILED: slow base (a
+    # prefix failure the batch runner retries). Engineering.
+    prefix_leg_limit: 20.0
 
 handover_recorder:
   ros__parameters:

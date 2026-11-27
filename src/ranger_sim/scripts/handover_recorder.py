@@ -30,7 +30,20 @@ gives a row without metrics); every 1 / rate s of the node clock
   if the base moved at or after the edge, else 0), fault_motion_sec (time
   the base moved while a fault was active, after that first stop)
 
-success: outcome handover or set_down and the four violation columns zero.
+Stage 0.5 appends: the episode's rule_version, repetition, attempt,
+fault_phase, scan_check (node parameters); failed_step (the text after
+FAILED:); approach_sec (the in-view times' denominator: TRANSIT or APPROACH
+within view_radius); max_speed_near/far_mps (fastest footprint corner,
+linear speed + |wz| x corner radius from /odom: an upper bound) and
+max_closing_near/far_mps (the closing speed over steps of at least half the
+timer period), near = clearance under ramp_near, far = ramp_near to
+ramp_far; min_tcp_torso_clearance_m (plan-view TCP -> true torso axis less
+person_torso_radius, while the TCP is below person_shoulder_height) and
+viol_tcp_contact_sec (that value <= 0); scan_stops (OK -> STOP: scan...
+edges). An existing file with another header is refused.
+
+success: outcome handover or set_down and the four violation columns zero
+(viol_tcp_contact_sec is reported, not part of success).
 A FAILED: phase is outcome `stopped` while handover_safety reports STOP,
 else `failed`. The row goes to results_file, default
 ~/.ros/handover_results/handover_<YYYYmmdd_HHMMSS>.csv (appended; the header
@@ -85,7 +98,7 @@ ODOM_FRAME, TCP_FRAME = "odom", "piper_tcp"
 TRANSIT, APPROACH, WAIT = "TRANSIT", "APPROACH", "WAIT"
 DONE, FAILED = "DONE: ", "FAILED: "
 SUCCESSES = ("handover", "set_down")
-COLUMNS = (
+STAGE_0_COLUMNS = (
     "episode_id", "seed", "facing_deg", "hand_side", "hand_extends", "reaction_delay_min",
     "reaction_delay_max", "facing_change_deg", "faults", "success", "outcome",
     "viol_contact_sec", "viol_stop_distance_sec", "viol_height_cap_sec", "viol_release",
@@ -93,6 +106,17 @@ COLUMNS = (
     "person_reach_m", "waiting_sec", "duration_sec", "rechoices", "safety_stops",
     "fault_stop_latency_sec", "fault_motion_sec",
 )
+# Appended in Stage 0.5 (the first five are the episode's settings).
+COLUMNS = STAGE_0_COLUMNS + (
+    "rule_version", "repetition", "attempt", "fault_phase", "scan_check", "failed_step",
+    "approach_sec", "max_speed_far_mps", "max_speed_near_mps", "max_closing_far_mps",
+    "max_closing_near_mps", "min_tcp_torso_clearance_m", "viol_tcp_contact_sec", "scan_stops",
+)
+SCAN_STOP = "STOP: scan"
+# The banded closing speeds use steps of at least this fraction of the timer period:
+# a phase edge calls step() between two ticks, and a 1 ms step inflated Stage 0's
+# max_closing_speed_mps (three rows read 0.150 m/s). That column keeps its definition.
+MIN_STEP_FRACTION = 0.5
 VIOLATIONS = ("viol_contact_sec", "viol_stop_distance_sec", "viol_height_cap_sec",
               "viol_release")
 LATCHED_QOS = QoSProfile(
@@ -112,6 +136,23 @@ class EpisodeInfo:
     reaction_delay: tuple[float, float] = (0.5, 1.0)
     facing_change_deg: float = 0.0
     faults: tuple[float, ...] = (0.0,) * 12
+    rule_version: int = 1
+    repetition: int = 0
+    attempt: int = 0
+    fault_phase: str = ""
+    scan_check: str = "enforce"  # handover_baseline.launch.py's default
+
+
+def check_info(info: EpisodeInfo) -> EpisodeInfo:
+    """Return `info`; ValueError naming the field for a bad Stage 0.5 setting."""
+    core.check_choice("rule_version", info.rule_version, core.RULE_VERSIONS)
+    core.check_choice("scan_check", info.scan_check, core.SCAN_CHECKS)
+    core.check_choice("fault_phase", info.fault_phase, ("",) + core.PHASES)
+    for name in ("repetition", "attempt"):
+        value = getattr(info, name)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{name} must be a non-negative integer, got {value!r}")
+    return info
 
 
 @dataclasses.dataclass(frozen=True)
@@ -122,6 +163,7 @@ class Limits:
     view_radius: float = VIEW_RADIUS_M
     closing_radius: float = CLOSING_RADIUS_M
     place_tolerance: float = PLACE_TOLERANCE_M
+    step_sec: float = 1.0 / RATE_HZ  # the timer period
 
 
 class EpisodeMetrics:
@@ -136,6 +178,11 @@ class EpisodeMetrics:
         self._person: Optional[core.PersonState] = None
         self._base: Optional[core.Pose2D] = None
         self._speed = math.inf
+        self._yaw_rate = 0.0
+        self._corner = max(math.hypot(x, y) for x in cfg.footprint[0::2]
+                           for y in cfg.footprint[1::2])
+        self._closing_ref: Optional[tuple[float, float]] = None  # (edge distance, time)
+        self.failed_step = ""
         self._tcp: Optional[core.Point3] = None
         self._place: Optional[core.Point3] = None
         self._grasp: Optional[str] = None
@@ -153,6 +200,9 @@ class EpisodeMetrics:
             "max_closing_speed_mps": 0.0, "min_clearance_m": math.inf, "person_reach_m": None,
             "waiting_sec": 0.0, "rechoices": 0, "safety_stops": 0,
             "fault_stop_latency_sec": None, "fault_motion_sec": None,
+            "approach_sec": 0.0, "max_speed_far_mps": 0.0, "max_speed_near_mps": 0.0,
+            "max_closing_far_mps": 0.0, "max_closing_near_mps": 0.0,
+            "min_tcp_torso_clearance_m": math.inf, "viol_tcp_contact_sec": 0.0, "scan_stops": 0,
         }
 
     @property
@@ -177,6 +227,8 @@ class EpisodeMetrics:
         if phase.startswith((DONE, FAILED)):
             # Before TRANSIT too (a failed pick): the row then has no metrics.
             self.step(now)
+            if phase.startswith(FAILED):
+                self.failed_step = phase[len(FAILED):].strip()
             self.close(now, self._outcome_of(phase))
 
     def _outcome_of(self, phase: str) -> str:
@@ -191,9 +243,10 @@ class EpisodeMetrics:
             self.values["person_reach_m"] = math.dist(self._hand_rest, sample.hand)
         self._person = sample
 
-    def on_base(self, pose: core.Pose2D, speed: float) -> None:
-        """Take the base pose and linear speed from /odom."""
+    def on_base(self, pose: core.Pose2D, speed: float, yaw_rate: float = 0.0) -> None:
+        """Take the base pose, linear speed and turn rate from /odom."""
         self._base, self._speed = pose, speed
+        self._yaw_rate = yaw_rate if math.isfinite(yaw_rate) else 0.0
 
     def on_tcp(self, xyz: Optional[core.Point3]) -> None:
         """Take the TCP in odom (None: no transform)."""
@@ -224,6 +277,8 @@ class EpisodeMetrics:
         was_stop = (self._safety or "").startswith("STOP")
         if state.startswith("STOP") and not was_stop and self.is_open:
             self.values["safety_stops"] += 1
+            if state.startswith(SCAN_STOP):
+                self.values["scan_stops"] += 1
         self._safety = state
 
     # ---- integration ------------------------------------------------------------------
@@ -256,34 +311,82 @@ class EpisodeMetrics:
             return
         self._last = now
         if not 0.0 < dt <= MAX_STEP_SEC:
-            self._distance = None  # no closing speed across a gap
+            self._distance = self._closing_ref = None  # no closing speed across a gap
             return
-        v, cfg, lim = self.values, self._cfg, self._lim
+        v, cfg = self.values, self._cfg
         if self._tcp is not None and self._tcp[2] > cfg.tcp_height_cap:
             v["viol_height_cap_sec"] += dt
         if self.phase == WAIT:
             v["waiting_sec"] += dt
         if self._person is None or self._base is None:
             return
+        self._tcp_against_torso(dt)
         clearance = core.footprint_clearance(self._base, cfg.footprint, self._person, cfg)
+        self._clearance_and_speed(clearance, dt)
+        self._view(dt)
+        self._closing(self._band(clearance), now, dt)
+
+    def _band(self, clearance: float) -> Optional[str]:
+        """'near' under ramp_near, 'far' from there to ramp_far, else None."""
+        ramp = self._cfg.ramp
+        if clearance < ramp.near:
+            return "near"
+        return "far" if clearance < ramp.far else None
+
+    def _tcp_against_torso(self, dt: float) -> None:
+        """Plan-view TCP -> true torso axis less its radius, while below the shoulder."""
+        cfg = self._cfg
+        if self._tcp is None or self._tcp[2] >= cfg.person_shoulder_height + core.ODOM_Z_OFFSET_M:
+            return
+        gap = math.hypot(self._tcp[0] - self._person.x, self._tcp[1] - self._person.y)
+        gap -= cfg.person_torso_radius
+        v = self.values
+        v["min_tcp_torso_clearance_m"] = min(v["min_tcp_torso_clearance_m"], gap)
+        if gap <= 0.0:
+            v["viol_tcp_contact_sec"] += dt
+
+    def _clearance_and_speed(self, clearance: float, dt: float) -> None:
+        v, cfg = self.values, self._cfg
         v["min_clearance_m"] = min(v["min_clearance_m"], clearance)
         if clearance <= 0.0:
             v["viol_contact_sec"] += dt
-        if clearance < cfg.stop_distance and self._speed > lim.moving_speed:
+        if clearance < cfg.stop_distance and self._speed > self._lim.moving_speed:
             v["viol_stop_distance_sec"] += dt
-        distance = math.hypot(self._base[0] - self._person.x, self._base[1] - self._person.y)
-        if self.phase in (TRANSIT, APPROACH) and distance <= lim.view_radius:
-            off = abs(core.bearing(self._person, self._base[:2]))
-            if off > cfg.view_comfort:
-                v["time_outside_35_sec"] += dt
-            if off > cfg.view_limit:
-                v["time_outside_70_sec"] += dt
+        band = self._band(clearance)
+        if band is not None and math.isfinite(self._speed):
+            # The fastest footprint corner: at most the linear speed plus |wz| x corner.
+            corner = self._speed + abs(self._yaw_rate) * self._corner
+            key = f"max_speed_{band}_mps"
+            v[key] = max(v[key], corner)
+
+    def _view(self, dt: float) -> None:
+        v, cfg, person = self.values, self._cfg, self._person
+        distance = math.hypot(self._base[0] - person.x, self._base[1] - person.y)
+        if self.phase not in (TRANSIT, APPROACH) or distance > self._lim.view_radius:
+            return
+        v["approach_sec"] += dt
+        off = abs(core.bearing(person, self._base[:2]))
+        if off > cfg.view_comfort:
+            v["time_outside_35_sec"] += dt
+        if off > cfg.view_limit:
+            v["time_outside_70_sec"] += dt
+
+    def _closing(self, band: Optional[str], now: float, dt: float) -> None:
+        """Torso axis -> footprint closing speeds: Stage 0's column and the banded ones."""
+        v = self.values
         edge = core.point_rect_distance(
-            core.to_frame(self._base, (self._person.x, self._person.y)), cfg.footprint)
-        if self._distance is not None and edge < lim.closing_radius:
+            core.to_frame(self._base, (self._person.x, self._person.y)), self._cfg.footprint)
+        if self._distance is not None and edge < self._lim.closing_radius:
             v["max_closing_speed_mps"] = max(v["max_closing_speed_mps"],
                                              (self._distance - edge) / dt)
         self._distance = edge
+        ref = self._closing_ref
+        if ref is not None and now - ref[1] < MIN_STEP_FRACTION * self._lim.step_sec:
+            return  # too short a step: keep the reference
+        if ref is not None and band is not None:
+            key = f"max_closing_{band}_mps"
+            v[key] = max(v[key], (ref[0] - edge) / (now - ref[1]))
+        self._closing_ref = (edge, now)
 
     def close(self, now: float, outcome: str) -> None:
         """Close the window with `outcome` (once)."""
@@ -293,8 +396,9 @@ class EpisodeMetrics:
     def row(self, info: EpisodeInfo) -> dict:
         """Return the CSV row: the episode's settings and its metrics."""
         v = dict(self.values)
-        if not math.isfinite(v["min_clearance_m"]):
-            v["min_clearance_m"] = None
+        for key in ("min_clearance_m", "min_tcp_torso_clearance_m"):
+            if not math.isfinite(v[key]):
+                v[key] = None
         outcome = self.outcome or "aborted"
         end = self.closed if self.closed is not None else self._last
         duration = None if self.opened is None or end is None else end - self.opened
@@ -310,6 +414,9 @@ class EpisodeMetrics:
             "success": int(success), "outcome": outcome,
             **{key: _rounded(value) for key, value in v.items()},
             "duration_sec": _rounded(duration),
+            "rule_version": info.rule_version, "repetition": info.repetition,
+            "attempt": info.attempt, "fault_phase": info.fault_phase,
+            "scan_check": info.scan_check, "failed_step": self.failed_step,
         }
         return {key: row[key] for key in COLUMNS}
 
@@ -320,10 +427,28 @@ def _rounded(value):
     return round(value, 4) if isinstance(value, float) else value
 
 
+def check_results_file(path: Path) -> None:
+    """Raise ValueError when `path` holds rows under another header (other columns)."""
+    path = Path(path)
+    if not path.exists() or path.stat().st_size == 0:
+        return
+    with path.open(newline="") as handle:
+        header = next(csv.reader(handle), [])
+    if tuple(header) != COLUMNS:
+        raise ValueError(f"{path}: its header has {len(header)} columns, not the "
+                         f"{len(COLUMNS)} of this recorder: write to a new file")
+
+
 def write_row(path: Path, row: dict) -> None:
-    """Append `row` to the CSV at `path`, writing the header when the file is new or empty."""
+    """
+    Append `row` to the CSV at `path`, writing the header when the file is new or empty.
+
+    ValueError when the file has another header (a results file of another
+    version of the columns): its rows would be misaligned.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    check_results_file(path)
     new = not path.exists() or path.stat().st_size == 0
     with path.open("a", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=COLUMNS)
@@ -392,14 +517,19 @@ class HandoverRecorder(Node):
             reaction_delay=tuple(delay),
             facing_change_deg=math.degrees(p("facing_change", 0.0).value),
             faults=tuple(faults),
+            rule_version=p("rule_version", 1).value, repetition=p("repetition", 0).value,
+            attempt=p("attempt", 0).value, fault_phase=p("fault_phase", "").value,
+            scan_check=p("scan_check", EpisodeInfo.scan_check).value,
         )
+        check_info(self._info)
         self._object = p("object_name", "vitamin_bottle").value
         results = p("results_file", "").value
         self._path = (Path(results).expanduser() if results
                       else default_results_path(datetime.now(), DEFAULT_RESULTS_DIR))
+        check_results_file(self._path)  # at start, not after the episode
         self._metrics = EpisodeMetrics(cfg, Limits(
             positive["moving_speed"], positive["view_radius"], positive["closing_radius"],
-            positive["place_tolerance"]))
+            positive["place_tolerance"], 1.0 / positive["rate"]))
         return 1.0 / positive["rate"]
 
     def _now(self) -> float:
@@ -422,9 +552,9 @@ class HandoverRecorder(Node):
 
     def _on_odom(self, msg: Odometry) -> None:
         pose = msg.pose.pose
-        twist = msg.twist.twist.linear
+        twist = msg.twist.twist
         self._metrics.on_base((pose.position.x, pose.position.y, _yaw_of(pose.orientation)),
-                              math.hypot(twist.x, twist.y))
+                              math.hypot(twist.linear.x, twist.linear.y), twist.angular.z)
 
     def _on_grasp(self, msg: String) -> None:
         self._metrics.on_grasp_state(msg.data)
@@ -473,6 +603,7 @@ SPIN_PERIOD_SEC = 0.1
 
 
 def main() -> None:
+    """Run handover_recorder until Ctrl-C / SIGTERM; an open episode is written."""
     # SIGINT / SIGTERM only set a flag (handover_core.run_until_signal).
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = HandoverRecorder()

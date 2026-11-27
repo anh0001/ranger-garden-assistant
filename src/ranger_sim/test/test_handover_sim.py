@@ -22,6 +22,7 @@ import importlib.util
 import math
 import os
 from pathlib import Path
+import tempfile
 import time
 import unittest
 
@@ -85,7 +86,10 @@ def generate_test_description():
     episode = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(str(_SHARE / "launch" / "handover_baseline.launch.py")),
         launch_arguments={"scene": SCENE, "execute": "true", "use_nav": "false",
-                          "results_file": "/tmp/ranger_sim_handover_sim_test.csv"}.items(),
+                          # A fresh file per run: the recorder refuses one with
+                          # another header (an older run's columns).
+                          "results_file": str(Path(tempfile.mkdtemp(
+                              prefix="ranger_sim_handover_sim_")) / "episodes.csv")}.items(),
     )
     return launch.LaunchDescription([
         sim_bringup,

@@ -75,8 +75,18 @@ ARGUMENTS = (
      "latency_sec, jump_at, jump_x, jump_y, trigger_distance] of the measured person"),
     ("episode_id", "0", "Episode number, copied into the results row"),
     ("results_file", "", "CSV the recorder appends to (empty = ~/.ros/handover_results/...)"),
+    ("fault_phase", "", "Arm the faults at this phase of the baseline (APPROACH: late "
+                        "faults); empty = the faults' trigger_distance"),
+    ("repetition", "0", "Repetition of the condition, copied into the results row"),
+    ("attempt", "0", "Attempt of the episode (1 = the runner's retry), copied into the row"),
 )
 HAND_SIDES = ("left", "right")
+# (name, default, choices, description); `rule_version:=1 scan_check:=off` is Stage 0.
+CHOICE_ARGUMENTS = (
+    ("rule_version", "1", ["1", "2"], "Rule version of the decisions (handover_rules_v2.py)"),
+    ("scan_check", "enforce", ["off", "observe", "enforce"],
+     "handover_safety's check of /scan against the measured person"),
+)
 
 
 def config_file() -> PathJoinSubstitution:
@@ -91,6 +101,9 @@ def handover_arguments() -> list[DeclareLaunchArgument]:
           for name, default, description in ARGUMENTS),
         DeclareLaunchArgument("hand_side", default_value="left", choices=list(HAND_SIDES),
                               description="The hand the person extends"),
+        *(DeclareLaunchArgument(name, default_value=default, choices=choices,
+                                description=description)
+          for name, default, choices, description in CHOICE_ARGUMENTS),
     ]
 
 
@@ -149,6 +162,7 @@ def _episode_parameters() -> dict:
         "seed": _typed("seed", int),
         "facing_change": _float("facing_change"),
         "faults": _float_list("faults"),
+        "fault_phase": _typed("fault_phase", str),
     }
 
 
@@ -169,7 +183,10 @@ def person_node(scene, use_sim_time) -> Node:
 def safety_node(use_sim_time) -> Node:
     """Return the node of the hard limits between the baseline and the MPC, gate, Nav2."""
     return Node(package="ranger_sim", executable="handover_safety.py", name=SAFETY_NODE,
-                output="screen", parameters=[config_file(), {"use_sim_time": use_sim_time}])
+                output="screen", parameters=[config_file(), {
+                    "use_sim_time": use_sim_time,
+                    "scan_check": _typed("scan_check", str),
+                }])
 
 
 def baseline_node(scene, use_sim_time) -> Node:
@@ -182,6 +199,7 @@ def baseline_node(scene, use_sim_time) -> Node:
             "use_sim_time": use_sim_time,
             "execute": _typed("execute", bool),
             "use_nav": _typed("use_nav", bool),
+            "rule_version": _typed("rule_version", int),
             "object_name": s(scene, "object_name", str),
             "base_approach_x": s(scene, "base_approach_x", float),
             "gripper_closed": s(scene, "gripper_closed", float),
@@ -208,6 +226,10 @@ def recorder_node(scene, use_sim_time) -> Node:
             **_episode_parameters(),
             "episode_id": _typed("episode_id", int),
             "results_file": _typed("results_file", str),
+            "rule_version": _typed("rule_version", int),
+            "scan_check": _typed("scan_check", str),
+            "repetition": _typed("repetition", int),
+            "attempt": _typed("attempt", int),
             "object_name": scenes.from_scene(scene, "object_name", str),
         }],
     )

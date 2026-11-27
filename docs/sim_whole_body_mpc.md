@@ -55,8 +55,10 @@ wbmpc_reach_demo.launch.py execute:=true [use_nav:=true]
   [0, 1]) a hard limit. Without a scale fresher than `speed_scale_timeout`
   (0.5 s), or with a scale ≤ 0, the gate sends zeros in every mode.
   Otherwise NAVIGATE clamps the linear speed to `nav_max_speed` (0.26 m/s,
-  Nav2's `vx_max`) × scale and scales the whole twist, rotation included, by
-  the same ratio; MANIPULATE caps at `manip_max_speed` × scale. It is a
+  Nav2's `vx_max`) × scale and `|wz|` to `nav_max_yaw_rate` (0.5 rad/s,
+  `pick_place_demo`'s turn ceiling; Stage 0.5) × scale, scaling the whole
+  twist by the smaller ratio, so a turn in place is slowed too;
+  MANIPULATE caps at `manip_max_speed` × scale. It is a
   clamp, not a multiplier: a twist already planned under the scaled bound
   passes unchanged. Ungoverned (the default) the scale is ignored. The gate
   lives as long as `sim_bringup`; if the governor died without releasing it,
@@ -183,7 +185,7 @@ source of the target for the demo and the marker.
 |---|---|---|---|
 | `base_handover_gate` | `settle_sec`, `still_linear`, `still_angular` | 0.3 s, 0.005 m/s, 0.01 rad/s | still this long before the new owner gets the base |
 | | `manip_max_speed` | 0.15 m/s | ≥ hypot(0.10, 0.10): a legal MPC command is never scaled |
-| | `nav_max_speed`, `speed_scale_timeout` | 0.26 m/s, 0.5 s | governed mode only |
+| | `nav_max_speed`, `nav_max_yaw_rate`, `speed_scale_timeout` | 0.26 m/s, 0.5 rad/s, 0.5 s | governed mode only |
 | `whole_body_mpc` | `base_box` | `[-0.40, -0.20, 0.52, 0.30]` | x ≤ 0.52 keeps the base short of the table (the pick's `base_approach_x`); y ≥ −0.20 keeps it clear of `ChairA_01_001` |
 | | `rate`, `horizon`, `dt` | 20 Hz, 20, 0.1 s | |
 | | `base_speed`, `joint_speed` | 0.10 m/s, 0.6 rad/s | |

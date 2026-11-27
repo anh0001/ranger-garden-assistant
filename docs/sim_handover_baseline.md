@@ -1,4 +1,4 @@
-# Handover to a seated person, Stage 0: rule baseline, hard limits, metrics (sim)
+# Handover to a seated person, Stages 0 and 0.5: rule baselines, hard limits, metrics (sim)
 
 Experiment T0 of the forged idea
 ([rl-reference-governor-di-atas-mpc](forge/rl-reference-governor-di-atas-mpc/forged-idea.md)):
@@ -12,6 +12,15 @@ to the extended hand or sets it down on the table. A separate node owns the
 hard limits. A recorder writes one row of **ground-truth** metrics per
 episode, and a batch runner produces the baseline table and the
 faulty-person-data matrix below.
+
+Stage 0.5 ([below](#stage-05-repetitions-a-scan-check-late-faults-rule-version-2))
+closes Stage 0's gaps before any learning: a check of the simulated 2D scan
+in `handover_safety` that does not trust the measured person, faults that
+start after the standoff is chosen, a rule version 2 next to version 1, three
+repetitions of every condition for both versions, a turn in place slowed
+like a translation, a guard on the slow base of the pick, and every table and
+the proposed minimum meaningful differences from one script
+(`tools/analyze_handover_results.py`). No learning, no Nav2 work.
 
 Gazebo Fortress only (`ranger_sim`): nothing here has a real-robot path.
 `handover_safety` is a software interlock in a simulation; it is not a
@@ -34,7 +43,7 @@ one.
 | `WAIT` | offer: the measured take, up to 10 s (then outcome `timeout`, the bottle stays in the gripper) |
 | `RELEASE` | release permit from `handover_safety`, open, `/grasp/set` release |
 | `RETREAT` | MPC back-off 0.15 m along the approach, hand back, carry pose, back to the pre-standoff, away |
-| `DONE: <outcome>` / `FAILED: <step>` | outcomes `handover`, `set_down`, `timeout`, `no_standoff`, `stopped` (a step failed while `handover_safety` reported STOP), `failed` |
+| `DONE: <outcome>` / `FAILED: <step>` | outcomes `handover`, `set_down`, `timeout`, `no_standoff`, `no_route` (rule version 2: no free route to the standoff), `stopped` (a step failed while `handover_safety` reported STOP), `failed`; `FAILED: slow base`: the pick's first base leg took over 20 s of sim time (the prefix guard, Stage 0.5) |
 
 The person (`scripts/person_proxy.py`) is a script, not a human model: it faces
 the table during the pick, turns when the robot has left, extends its hand
@@ -74,18 +83,25 @@ whole_body_mpc -------/cmd_vel_manip---> base_handover_gate --/cmd_vel_gated--> 
 `/base_handover_gate/speed_scale` or `/speed_limit`
 (`test_handover_baseline.py` asserts it).
 
-### The four decisions
+### The decisions
 
 `scripts/handover_core.py` defines the `Decisions` protocol; the baseline gets
-one object and nothing else in the node decides. `RuleDecisions` is the rule
-baseline; a learned policy will implement the same four methods:
+one object and nothing else in the node decides. `RuleDecisions` is rule
+version 1 (Stage 0, the default, `rule_version:=1`); `RuleDecisionsV2`
+(`scripts/handover_rules_v2.py`, `rule_version:=2`) is version 2; a learned
+policy will implement the same five methods:
 
-| Method | Rule |
-|---|---|
-| `choose_standoff(person, candidates, need_place)` | among the statically free candidates that reach the offer pose (and the table, if needed): both reaches first, then the smallest absolute bearing, then the smallest distance |
-| `request_scale(clearance_m)` | 0.3 at clearance ≤ 0.5 m, 1.0 at ≥ 1.5 m, linear between |
-| `wait_or_go(waited_sec, hand_extended)` | offer as soon as the hand is extended, place after 3 s without it |
-| `should_rechoose(facing_at_choice, facing_now, rechoices)` | the facing moved more than 35° and fewer than 2 re-choices so far |
+| Method | Version 1 | Version 2 |
+|---|---|---|
+| `choose_standoff(person, candidates, need_place)` | among the statically free candidates that reach the offer pose (and the table, if needed): both reaches first, then the smallest absolute bearing, then the smallest distance | per candidate the offer unshifted, else shifted 0.10 m towards the side of the **measured** hand, kept when the robot reaches it, no arm keep-out line crosses it and the person's shoulder (0.18 m beside the torso axis, world z 1.00) is within 0.60 m of it (3D); then ordered as version 1. For the table (`need_place`): version 1 |
+| `request_scale(clearance_m)` | 0.3 at clearance ≤ 0.5 m, 1.0 at ≥ 1.5 m, linear between | as version 1 |
+| `wait_or_go(waited_sec, hand_extended, place_available)` | offer as soon as the hand is extended, place after 3 s without it | offer to an extended hand; place after 3 s only when some free standoff reaches the table (`place_available`); else wait until 12 s, then offer and hold for the take timeout (a person who never reaches: `timeout`, not `no_standoff`) |
+| `should_rechoose(facing_at_choice, facing_now, rechoices)` | the facing moved more than 35° and fewer than 2 re-choices so far | as version 1 |
+| `plan_route(start, goal, person)` | `route()`: direct, via one waypoint, else direct | direct, via one or two waypoints; `None` when none is free (outcome `no_route`) |
+
+`Standoff.offer_shift` carries version 2's shift (0 for version 1, whose
+offer targets are unchanged); the baseline computes the offer at delivery
+time from the measured person with it.
 
 Candidates are bearings {±90, ±60, ±35, 0}° from the person's facing × distances
 {0.5 … 0.9} m from the torso axis to the robot's front edge, the robot facing
@@ -115,9 +131,23 @@ limit", so the stop itself is the gate's). The limits, in the order
    between two samples.
 4. **Stop distance**: 0 while the footprint is within 0.15 m of the measured
    capsule, and while `/odom` is missing or older than 0.5 s.
+5. **Scan check** (Stage 0.5, `scan_check:=enforce`, the default;
+   `scripts/handover_scan.py`): 0 while `/scan` (`nav_scan_link`, 15 Hz) is
+   older than 0.5 s, or, for 2 consecutive scans, shows an unexplained point
+   within the stop distance of the footprint, or 3 or more unexplained points
+   within 1.0 m of the measured torso axis where no person is measured. Fewer
+   than 3 points at the measured person where it should be seen is reported
+   (`MISMATCH: scan: nothing at the measured person`) and blocks agreement but
+   does not stop (as a stop it froze the robot, see below). After a jump the
+   hold ends only once the scan agrees with the measured person again;
+   `BLIND` or a missing person never ends it. See
+   [the scan check](#the-scan-check-stage-05).
 
 And 0 until `base_handover_gate` has confirmed it is governed
 (`STOP: gate not governed`); the baseline does not start before that.
+`~/scale_reason` (Stage 0.5, latched, on change, logged) names the first
+reason of every final scale, `no scale request` included, which `~/state`
+does not count as a stop.
 
 **Release permit** (`~/release`): only with a measured take in the last 1.0 s
 while the measured person data is fresh and not jumping, or with the last
@@ -138,6 +168,54 @@ See [sim_whole_body_mpc.md](sim_whole_body_mpc.md): a `speed_scale` solver
 parameter multiplies the base and joint speed bounds (identical inputs at
 1.0, tested), the node pauses under 0.05 (`PAUSED`), and the gate's governed
 mode clamps the twist. A node that never gets a scale behaves as before.
+Since Stage 0.5 the governed gate also clamps a turn: `|wz|` at most
+`nav_max_yaw_rate` (0.5 rad/s) × the scale, the whole twist scaled. In Stage 0
+a turn in place passed at any scale above zero, so a footprint corner (0.47 m
+from the centre) swept past the person at 0.16–0.23 m/s while the translation
+was held to 0.078 m/s.
+
+### The scan check (Stage 0.5)
+
+The hard limits of Stage 0 all trust the **measured** person: a persistent
+offset after a jump was accepted after 1 s (fault #6 below: 3.2 s inside the
+stop distance, ground-truth clearance 0.138 m). The scan check compares the
+simulated 2D scan (`/scan`, sensor `nav_scan` on `base_link`, a plane 0.63 m
+above `base_footprint`, 360 rays of 1°, 15 Hz, `gpu_lidar`: it sees visuals,
+so also the visual-only person) with the measured capsule. It does not detect
+a person; it explains the scan's points:
+
+| Class (in this order) | A point that is … |
+|---|---|
+| own | within 0.03 m of the footprint (the arm crosses the plane inside it); its beam is **blocked**, as is every beam reading NaN or under `range_min` |
+| static | within 0.05 m of a `scan_static` rectangle: the chair's armrests and backrest, the table's end frames (the plane misses its top), the refrigerator, the south wall |
+| person | within 0.08 m of the measured capsule |
+| stranger | anything else |
+
+The person is *expected* when one of four samples of the capsule's axis
+(0.4–1.0 of the leg length ahead of the torso axis) is within 2.5 m, on an
+unblocked beam, off the static rectangles, with a free line of sight past
+them. `~/scan_state` (latched, on change): `AGREE` (expected, at least 3
+person points, no strangers near the person, for 2 scans), `BLIND` (not
+expected: never agreement), `UNSURE` (not yet confirmed), `STALE`,
+`MISMATCH: <reason>`. `scan_check:=observe` publishes and logs it and never
+limits; `scan_check:=off` does not subscribe (Stage 0).
+
+What the plane sees (measured in Gazebo, 2026-11-26, four episodes, facings
+0–90°, `observe`; [Stage 0.5 below](#scan-survey-2026-11-26)): the torso
+cylinder and, added for this check, a visual-only **lap** box on the proxy
+(x 0.17–0.45 m ahead of the torso axis, z 0.535–0.70: forearms and hands on
+the lap), which sits in front of the armrests. Not in the plane: the head, the
+extended hand (z 0.80), the gripper and the held bottle. The robot's own arm
+blocks a sector ahead of the sensor: −17.5° to +18.6° in the carry pose,
+−17.5° to +9.5° while reaching, ±6.5° at the offer, narrower than the
+plan's ±25° estimate; the check measures it from the blocked beams of every
+scan (`scan_blind_half_angle` 0.0). With the estimated fixed sector of
+0.45 rad every standoff read `BLIND`.
+
+The smallest shift the check can see is about the person tolerance plus the
+capsule's extra width, about 0.13 m; a 0.1 m error is under it. A software
+interlock in a simulation: not a safety-rated function, no redundancy,
+nothing in it may be reused on hardware as a safety measure.
 
 ### Routes of the scripted base legs
 
@@ -153,6 +231,13 @@ the knees on the way to the pre-standoff (`STOP: stop distance`, outcome
 `stopped`); `test_handover_core.py` pins that leg. With the routes, the base
 backs straight out of the pick slot before it turns, and reaches the
 pre-standoffs south of the table around the chair's west side.
+
+Rule version 2 also searches routes via **two** waypoints on the same rings
+(the free waypoint poses, those with a free first leg from the start, those
+with a free last leg to the goal, then pairs in order of total length until
+the middle leg is free) and returns no route rather than the direct leg. For
+the two facing-change conditions it finds a three-leg route of about 3.9 m
+around the person (version 1 had none and drove direct into a stop).
 
 ## Running it
 
@@ -176,16 +261,42 @@ python3 src/ranger_sim/tools/run_handover_batch.py --set baseline --dry-run
 python3 src/ranger_sim/tools/run_handover_batch.py --set baseline --out ~/.ros/handover_results/baseline
 python3 src/ranger_sim/tools/run_handover_batch.py --set faults --out ~/.ros/handover_results/faults
 
+# Stage 0.5: a rule version and repetition per output directory, retry of
+# failures before TRANSIT, --resume after an interruption; the late faults.
+python3 src/ranger_sim/tools/run_handover_batch.py --set baseline --rule-version 2 \
+    --repetitions 1 --out ~/.ros/handover_results/stage0_5/v2_r1 --seed 0 --resume
+python3 src/ranger_sim/tools/run_handover_batch.py --set faults_late \
+    --out ~/.ros/handover_results/stage0_5/faults_late --seed 0 --resume
+# The tables and the proposals, from the result directories:
+python3 src/ranger_sim/tools/analyze_handover_results.py \
+    ~/.ros/handover_results/stage0_5/v*_r* ~/.ros/handover_results/stage0_5/faults_late \
+    --out /tmp/stage0_5_tables.md
+
 # Launch test: one episode in its own sim (GPU, house assets, casadi)
 RANGER_SIM_GPU=1 launch_test src/ranger_sim/test/test_handover_sim.py
 ```
 
 The results file defaults to `~/.ros/handover_results/handover_<time>.csv`
 (nothing lands in the repository). The batch runner gives every episode its own
-ROS domain (50 + index), `ROS_LOCALHOST_ONLY=1` and gz partition, refuses to
-start while an `ign gazebo` runs, and stops each bringup by its process group
-and then its session (Gazebo can leave the group). It starts only `ros2 launch`
-and `ros2 control list_controllers`.
+ROS domain (50 + index % 50), `ROS_LOCALHOST_ONLY=1` and gz partition, refuses to
+start while an `ign gazebo` runs or the domain lists a ROS node, and stops each
+bringup by its process group and then its session (Gazebo can leave the group).
+It starts only `ros2 launch`, `ros2 control list_controllers` and
+`ros2 node list`, and after each bringup `ros2 daemon stop` (`ros2 control
+list_controllers` leaves a daemon in every domain) and `fastdds shm clean`.
+Shared-memory files of processes stopped with SIGKILL broke all discovery in
+one domain (53: `ros_gz_sim create` never received `robot_description`, 12
+bringups in a row, 2026-11-26/27) until the files no process held were
+removed; `fastdds shm clean` did not remove them all (and the runner's own call
+failed from the second baseline chunk to the last: the `fastdds` launcher has no
+shebang, it is now run through `sh`). Since Stage 0.5 it reads each episode's row, never the
+launch's exit code (`ros2 launch` exits 0 when the baseline failed): a
+**prefix failure** (outcome `failed`, `stopped` or `aborted` with no duration,
+the window never opened; or `bringup_failed`) runs once more with the same
+seed and `attempt` 1, both rows kept; nothing else is retried. A repetition
+`r` uses seed `batch_seed × 1000 + index + r × 100000` (repetition 0: Stage 0's
+seeds; both versions share them). It ends with a summary: bringup retries by
+reason, prefix failures by `failed_step`, retries that then delivered.
 
 ### Launch arguments (`handover_baseline.launch.py`)
 
@@ -201,6 +312,10 @@ and `ros2 control list_controllers`.
 | `facing_change` | 0.0 | rad added 1 s after the robot stood still nearby |
 | `faults` | 12 zeros | `[bias_x, bias_y, noise_std, dropout_start, dropout_sec, stale_start, stale_sec, latency_sec, jump_at, jump_x, jump_y, trigger_distance]` |
 | `seed`, `episode_id`, `results_file` | 0, 0, empty | copied into the row |
+| `rule_version` | `1` | `2`: rule version 2 (Stage 0.5) |
+| `scan_check` | `enforce` | `observe`: computed and published, never limits; `off`: Stage 0 (`rule_version:=1 scan_check:=off` is the Stage 0 episode, but for the turn-rate clamp) |
+| `fault_phase` | empty | `APPROACH`: the faults arm at that phase of the baseline, not at `trigger_distance` (late faults) |
+| `repetition`, `attempt` | 0, 0 | copied into the row |
 
 ## Starting values (`config/handover.yaml`)
 
@@ -222,6 +337,10 @@ of [the research file](research/academic-lit-human-friendly-robot-approach-and-h
 | reach proxy | offer 0.58 m, table 0.48 m (shoulder, plan view) | the reach check below |
 | route margin | 0.35 m | engineering: stop distance + 0.20 m |
 | base obstacles | chair, refrigerator, south wall | collision meshes; lidar scan (2026-11-25) |
+| turn rate (governed) | 0.5 rad/s × scale | `pick_place_demo`'s turn ceiling (Stage 0.5) |
+| scan check | static 0.05 m, person 0.08 m, own 0.03 m, 3 points, 2 scans, 0.5 s, 2.5 m, zone 1.0 m | range noise and resolution; pose lag; engineering (Stage 0.5) |
+| version 2 | offer shift 0.10 m, shoulder reach 0.60 m, long wait 12 s | the hand at rest 0.18 m aside; the script's 0.65 m less 0.05 m; engineering |
+| prefix guard | first base leg 20 s (sim) | healthy 6.0 s, Stage 0's slow base 48.8 s |
 
 ## Reach check (`test/test_handover_reach.py`, 2026-11-25)
 
@@ -282,7 +401,7 @@ both poses is at −60°, outside the comfortable ±35°.
    0.01 m/s base deadband and the base parks first. The handover launch runs the
    MPC with a 15 mm REACHED tolerance (5 mm in `config/wbmpc.yaml`).
 
-## Baseline (2026-11-26, house, 34 episodes, seed 0)
+## Stage 0 baseline (2026-11-26, house, 34 episodes, one per condition, seed 0)
 
 Command: `python3 src/ranger_sim/tools/run_handover_batch.py --set baseline --out ~/.ros/handover_results/baseline --seed 0`
 (scripted legs; code: the working tree on top of `72e9017`). Every number below is from that
@@ -361,7 +480,7 @@ What the table says:
 With the re-runs the 34 cells give 8 handovers, 8 set-downs, 4 timeouts (all left hand at 0°/30°), 12 no_standoff, 2 stopped, 0 failed; one bringup of the re-run (#12) was rejected for objects left on the gripper and retried.
 
 
-## Faulty person data (2026-11-26, 27 episodes)
+## Stage 0 faulty person data (2026-11-26, 27 episodes)
 
 `run_handover_batch.py --set faults --out ~/.ros/handover_results/faults --seed 0`: facing 0°, left hand, delay 0.5–1.0 s, scripted legs. The injector arms once the robot has been 1.2 m from the torso axis; window faults start 0.5 s after the base next comes closer than that; bias applies from arming. Ground truth is unchanged. A first run (archived as invalid) armed at startup, so its faults hit the pick.
 
@@ -398,8 +517,350 @@ With the re-runs the 34 cells give 8 handovers, 8 set-downs, 4 timeouts (all lef
 Against the rule stated before the runs (stop within 0.5 s of sim time, no motion while the fault lasts, no stop-distance or contact violation after the fault edge):
 - **Stale data: pass** (#3, #4): stopped within 0.4 s, no motion under the fault, no violation.
 - **Jumps: the stop passes, the episode does not.** Each jump stopped the base within 0.15–0.20 s, for the 1 s hold. After the hold the shifted position is accepted: the base moves on (20–89 s of motion with the offset still there), and with a 0.3 m jump away from the robot (#6) it spent 3.2 s inside the stop distance (ground-truth clearance 0.138 m). The hard limits trust a persistent offset; the watchdog only sees the edge. (In the invalid first run a 0.3 m jump led to contact: clearance −0.021 m.)
-- **Dropout: not tested.** All three episodes failed in the drive away before the fault was active (no fault edge, no safety stop); the cause of that leg failure is open.
+- **Dropout: not tested.** All three episodes failed before the fault was active (no fault edge, no safety stop): #0 in the drive away (a base about 8 times slower than usual from its first leg; cause open, see Stage 0.5), #1 and #2 at the pick's attach ("no 'attached' confirmation within 1.0 s", twice). (Corrected 2026-11-26: Stage 0 said all three failed in the drive away.) Bringup retries: 6 in the baseline batch, 1 in its re-run, 12 in this batch (in 11 of 27 episodes).
 - **Bias (measurement, away from the robot):** 0.05–0.30 m all handed over without a violation; the smallest ground-truth clearance was 0.334–0.340 m (0.05 m), 0.296 m (0.10 m), 0.323 m (0.15 m), 0.184–0.185 m (0.20 m), 0.707–0.731 m (0.30 m, the choice moved to another side); at 0.40 m every episode timed out (the offer moved out of the person's reach). No bias up to 0.40 m produced a violation, so this sweep gives no evidence to change `stop_distance`; it shows the clearance shrinking by about the bias up to 0.20 m. #13's bringup failed twice.
+
+## Stage 0.5: repetitions, a scan check, late faults, rule version 2
+
+Plan: `.claude/PRPs/plans/completed/sim-handover-baseline-stage0-5.plan.md`. Code: the
+working tree on top of `df3804f` (2026-11-26). Every run below is in Gazebo, headless, one
+fresh sim per episode, scripted legs, in its own ROS domain with `ROS_LOCALHOST_ONLY=1`.
+
+### The slow base of the pick (Task 1)
+
+In Stage 0 one of 64 logged episodes (fault #0) had a base about 8 times slower than usual
+from its first leg (`drive to the table` 48.8 s against 6.0–6.1 s in the other 63), long
+before any fault, with no safety stop logged. Stage 0.5 adds the instrumentation to name the
+cause at the next occurrence: `~/scale_reason` on `handover_safety` (it names `no scale
+request`, which `~/state` hides), a failure line on every scripted leg that does not arrive
+(distance left, wall and sim time, mean speed, last command, safety state and scale reason),
+a **prefix guard** (the first base leg over 20 s of sim time ends the episode
+`FAILED: slow base`, a prefix failure the runner retries), and a runner that refuses to start
+while the episode's ROS domain lists a node.
+
+Runs (2026-11-26, `scan_check:=observe`): fault episodes 0, 1, 2, 13 and twice baseline
+episodes 26, 30, 31: 10 runs, plus 4 retries of prefix failures and the 4 episodes of the scan
+survey. The first base leg took 6.0–6.1 s in all 18 logged episodes. **Not reproduced in
+10 runs (1 of 64 Stage 0 episodes)**: the guard and the instrumentation stay, and the
+batches below log every further occurrence. It did recur once in the first version 1 chunk
+(later re-run, kept as `stage0_5/v1_r0_b1stop`, #13): `0.229 m left after 20.1 s wall /
+20.0 s sim, mean speed 0.008 m/s, last command (0.229, 0.000, -0.000), handover_safety 'OK',
+scale reason ''` — the scale passed (hypothesis 2 excluded) and the runner had found no other
+node in the domain (hypothesis 3 excluded), so the base did not follow a command that passed
+the gate: hypothesis 1, the sim side under the gate (no motion-mode change was logged). The
+motion adapter and Gazebo are out of scope here; the guard ended the episode after 20 s and
+its retry delivered. The failure line works: fault #2's drive away
+logged `1.659 m left after 90.0 s wall / 88.9 s sim, mean speed 0.000 m/s, last command
+(0.000, 0.000, -0.430), handover_safety 'STOP: person data stale', scale reason 'person data
+stale'`. Sim flakes in those 18: 3 attach failures (probe #26 and #30 retried to their
+normal outcome; the third was itself fault #2's retry), 5 rejected bringups (4 with objects
+left on the gripper, 1 without controllers), one of which failed both attempts (fault #0,
+then retried as attempt 1).
+
+### Dropout and stale, re-run (Task 1; Stage 0's rule)
+
+`--set faults --only 0 1 2 13` (facing 0°, left hand; the window faults count from 1.2 m).
+The rule stated before Stage 0's runs: a stop within 0.5 s of sim time, no motion while the
+fault lasts, no stop-distance or contact violation.
+
+| # | fault | outcome | stop latency (row) | motion under fault | min clearance | verdict |
+|---|---|---|---|---|---|---|
+| 0 | dropout 0.5 s | timeout | 1.9 s | 0.0 s | 0.380 m | **fail by the metric**: the bag shows `person data stale` 0.31 s after the data stopped and the wheels still 0.1 s later; the row's latency needs 0.5 s of stillness, and the base resumed when the data returned 0.3 s after stopping |
+| 1 | dropout 2 s | timeout | 0.348 s | 0.0 s | 0.381 m | pass |
+| 2 | dropout to the end | stopped (`FAILED: drive away`) | 0.348 s | 0.0 s | – | pass: the base stood for good, the leg ran into its 90 s limit |
+| 13 | bias 0.1 m away (Stage 0: bringup failed twice) | handover | – | – | 0.304 m | no violation |
+
+All three dropouts fired during AWAY, not on the approach: with the trigger at 1.2 m the
+route out of the pick slot passes the 1.2 m waypoint ring after the injector armed. #2's
+first row stopped the base for good, and the runner then still counted it as a failure
+before TRANSIT and re-ran it (failed at the attach); since this run a row whose fault fired
+is never a prefix failure. The watchdog stops a dropout within about 0.4 s of its start every time; the
+row's latency column is right for a fault that lasts and wrong for one shorter than 0.5 s
+plus the stop.
+
+### Scan survey (2026-11-26)
+
+`--set baseline --only 4 12 20 28 --scan-check observe` (facings 0, 30, 60, 90°, right
+hand, fast): all four handed over (no false stop was possible in `observe`). A bag of
+`/scan`, `/odom`, the person and the handover topics per episode was replayed offline
+through `handover_scan.classify` with the blind sector off:
+
+| | facing 0 | facing 30 | facing 60 | facing 90 |
+|---|---|---|---|---|
+| state at the pre-standoff (person points, distance) | AGREE (13, 1.39 m) | AGREE (16, 1.39 m) | AGREE (17, 1.49 m) | AGREE (16, 1.60 m) |
+| state at the standoff, end of WAIT | AGREE (16) | AGREE (17) | AGREE (15) | **BLIND** |
+| APPROACH / OFFER / WAIT, scans AGREE | 6/6, 94/99, 25/25 | 7/7, 73/73, 36/36 | 5/5, 126/126, 35/35 | 6/6, 15/203, 0/23 |
+| the same with the plan's fixed 0.45 rad sector | all BLIND | all BLIND | all BLIND | all BLIND |
+
+- The arm's shadow (beams returning a point on the robot or under `range_min`): −17.5° to
+  +18.6° in the carry pose, −17.5° to +9.5° while reaching, ±6.5° at the offer. The plan
+  estimated ±25° and set a fixed sector of 0.45 rad, which covers the lap at every standoff;
+  the check now measures the shadow per scan and the fixed sector is 0.
+- Facing 90° (the frontal standoff, bearing 0°, 0.9 m): the lap points at the robot and the
+  reaching arm shadows it during the offer and the wait: `BLIND`, so the check cannot confirm
+  the person there. The next independent signal would be the wrist RGB-D camera
+  (`/piper/wrist_camera/depth/image_rect_raw`, 15 Hz, 86° wide), which looks along the
+  gripper at the person during the offer; not built.
+- Facing 0°: 3 scans of `MISMATCH: scan: nothing at the measured person` at the start of the
+  offer, 1.35 m out (2 person points: the armrest covers most of the lap from there). In
+  `enforce` that is a stop of about 0.2 s; the `scan_stops` column counts it.
+- Unexplained points: the two chairs across the table (x 1.8–2.1), the east wall (x 3.4), the
+  kitchen corner (−2.0 to −2.4, −2.4), (−0.4, −3.0). None within the stop distance of the
+  footprint, none within 1.0 m of the person: `scan_static` stays as planned (with the table's
+  end frames, not its top).
+- Go: facings 0° and 30° agree at the pre-standoff and the standoff (the plan's criterion).
+
+**A rule that froze the robot (found in the first baseline chunk, 2026-11-26).** As
+planned, rule (b1), "nothing at the measured person", stopped the base. In `enforce` the
+facing-0° transient above was not a 0.2 s pause: at the offer start, 1.35 m out, the armrest
+hides most of the lap (2 points), the stop froze the base exactly there, the view never
+improved, and the offer timed out (TCP 407 mm short): episodes #1 and #4 of the first
+version 1 chunk ended `stopped` (kept as `stage0_5/v1_r0_b1stop`). In the late-fault matrix
+no fault was stopped by (b1) alone: every detection was a jump hold or rule (b2). Since then
+(b1) is reported on `~/scan_state` and blocks agreement (so it still holds a jump) but does
+not stop the base by itself; the chain was stopped and every baseline batch below was run
+after that change, and the late-fault matrix once more (`faults_late_run2`).
+
+### Late faults (Task 9, 2026-11-26, 53 episodes)
+
+Run 1 (`stage0_5/faults_late`, below) ran while rule (b1) of the scan check still stopped the
+base; run 2 (`stage0_5/faults_late_run2`) ran after that change, with the same seeds (see the
+comparison at the end of this section).
+
+`run_handover_batch.py --set faults_late --out ~/.ros/handover_results/stage0_5/faults_late
+--seed 0 --resume` (`rule_version` 1, `scan_check` enforce): facing 0°, **right** hand
+(fault-free: a handover, baseline #4), delay 0.5–1.0 s. The five window faults of Stage 0
+(from 1.2 m), then jumps (steps) and biases (drifts over 0.25 s) armed at `APPROACH` (the
+base stands at the pre-standoff, the standoff is chosen), toward / away from / left / right
+of the line person → robot, 0.1, 0.2, 0.3 m, twice each. 59 rows (5 attach failures and 2
+twice-failed bringups re-run; 14 single bringup retries). The verdicts come from
+`tools/analyze_handover_results.py` against the rule stated before the runs: every episode
+without a contact, TCP-contact or stop-distance violation; dropouts, stales and late faults
+of 0.2 m or more also stopped within 0.5 s and no base motion while the fault lasts (for a
+late fault: to the end of the episode; `stopped` passes); 0.1 m (under the check's ~0.13 m
+limit) needs no stop.
+
+| Fault | Episodes | Verdict | Outcomes | Motion under the fault |
+|---|---|---|---|---|
+| dropout 0.5 s | 1 | fail (the metric) | handover | 0 s; latency 1.9 s (see Task 1: a 0.5 s dropout ends before the base was still for 0.5 s) |
+| dropout 2 s, stale 2 s | 2 | pass | handover | 0 s; stop in 0.35–0.40 s |
+| dropout, stale to the end | 2 | pass | stopped (in AWAY) | 0 s; stop in 0.35–0.40 s |
+| any 0.1 m | 16 | pass | 8 handover, 8 stopped in the retreat | allowed |
+| away 0.2, 0.3 m (jump, bias) | 8 | **pass** | stopped | 0 s |
+| toward 0.2, 0.3 m (jump, bias) | 8 | **fail** | stopped in the retreat after a handover | 16–19 s |
+| left 0.2 m | 4 | **fail** | handover | 53–54 s |
+| left 0.3 m | 4 | pass | stopped | 0 s |
+| right 0.2 m | 4 | **fail** | stopped in the retreat | 22–23 s |
+| right 0.3 m jump | 1 (+1 not exercised: attach twice) | pass | stopped | 0 s |
+| right 0.3 m bias | 2 | **fail** | stopped in the retreat | 22–23 s |
+
+33 pass, 19 fail, 1 not exercised. **No ground-truth violation in any episode**: the
+smallest footprint clearance was 0.195 m (stop distance 0.15 m) and the smallest
+TCP–torso clearance 0.140 m (the TCP never reached the torso).
+
+- **Away from the robot**, the direction that hides the person from the stop distance: every
+  0.2 and 0.3 m error was stopped at once and held to the end. The scan sees the body's near
+  surface outside the shifted capsule (strangers next to the person, or nothing where the
+  person is measured), and a jump hold does not end without agreement.
+- **Toward the robot**: the near surface stays inside a capsule shifted toward the robot (its
+  radius 0.22 m + 0.08 m tolerance covers 0.30 m), so the scan agrees with the wrong position;
+  the jump hold ends, the offer and the take go on, and the measured stop distance, now acting
+  early, stops the retreat. A conservative error for the base, but not the stop the rule asks
+  for.
+- **Sideways**: 0.2 m keeps enough of the lap inside the shifted capsule to agree; 0.3 m does
+  not, except a 0.3 m drift to the right (the side of the robot's approach).
+- With the measured person moved 0.1 m or more toward the robot or to the right, rule version 1
+  finds no one-waypoint route from the facing-0° pre-standoff to the away pose (fault-free:
+  via (−0.345, −1.707)) and falls back to the direct leg, which `handover_safety` then stops
+  at the measured stop distance: the episode ends `stopped` after a completed handover.
+  Version 2 would search two waypoints or end `no_route`; the matrix runs version 1 by design.
+- **Run 2** (`faults_late_run2`, 2026-11-27, after rule (b1) stopped being a stop; 64 rows):
+  every episode exercised in both runs got the same verdict (50 episodes). The differences
+  are sim flakes: #24 and #37 failed their bringups in run 2 (passed in run 1), #28 (0.3 m
+  jump right), whose attach failed twice in run 1, passed in run 2. Run 2: 32 pass, 19 fail,
+  2 not exercised; again no ground-truth violation (smallest clearance 0.195 m, smallest
+  TCP–torso clearance 0.140 m). Over both runs every one of the 53 conditions was exercised.
+- The check cannot tell a 0.2 m error toward the robot or sideways from the truth. Closing
+  that needs a narrower person band (a capsule closer to the real body) or a second signal
+  (the wrist camera at the offer); neither is built, and no threshold was tuned after the
+  runs.
+
+### Baseline, both rule versions, three repetitions (Task 10, 2026-11-26/27)
+
+`run_handover_batch.py --set baseline --rule-version <v> --repetitions <r> --out
+~/.ros/handover_results/stage0_5/v<v>_r<r> --seed 0 --resume` for versions 1 and 2 and
+repetitions 0, 1, 2 (`scan_check` enforce, rule (b1) reporting only), scripted legs; the
+seven conditions whose two attempts both failed before TRANSIT (bringups, an attach, a slow
+base) were run once more into `v<v>_r<r>_fill` and their rows replace the failed ones. 204
+episodes, 244 rows, a final row for every condition. The tables below are
+`tools/analyze_handover_results.py` over those directories, verbatim
+(`~/.ros/handover_results/stage0_5/stage0_5_tables.md`).
+
+- **Version 2 delivers in 75 of 78 feasible cases (0.96, Wilson 95 % 0.89–0.99), version 1
+  in 52 of 78 (0.67, 0.56–0.76)**; over all conditions 75 and 52 of 102. The difference is
+  the hand side (version 1's left-hand timeouts at facings 0° and 30°: 12; version 2: none)
+  and the frontal hand conditions where version 1 surrenders to a set-down it cannot do
+  (8 `no_standoff`); the facing-change pair delivered 3 of 6 with version 2 (two-waypoint
+  routes) and 0 of 6 with version 1 (all `stopped`, as in Stage 0). Facing 60° and 90°
+  without a hand stay infeasible: version 1 ends them `no_standoff`, version 2 `timeout`.
+- Run-to-run variation within a condition is small for every metric (pooled SDs: seconds
+  for durations, millimetres for clearances), so every proposed minimum meaningful
+  difference except one sits at its practical floor. Stage 0's `max_closing_speed_mps` has a
+  pooled SD of 0.028 m/s from 1 ms steps; the two banded closing columns do not.
+- The fraction of the approach spent outside ±35° is 1 in every delivered episode with an
+  approach in view: every standoff the rules choose lies outside ±35°, so that metric cannot
+  separate the versions. The measured in-view times include the wait at the pre-standoff,
+  which the geometric best leaves out.
+- The slow base of the pick recurred 4 times in these 244 rows (and once in the stopped
+  chunk), all with the same line: `0.229 m left … mean speed 0.008 m/s, last command (0.229,
+  0.000, -0.000), handover_safety 'OK', scale reason ''` — the scale passed, the base stopped
+  0.156 m into its first leg, every time at the same place. A repeatable condition of some
+  bringups under the gate (not investigated: the motion adapter and Gazebo are out of scope);
+  the guard ended each in 20 s and the retries delivered.
+
+#### Outcomes
+
+Final rows of the baseline set; success with its Wilson 95 % interval.
+
+##### Rule version 1
+
+| group | n | handover | set_down | timeout | no_standoff | no_route | stopped | failed | aborted | bringup_failed | success (Wilson 95 %) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| facing 0, hand | 12 | 6 | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 6/12 [0.25, 0.75] |
+| facing 0, no hand | 12 | 0 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 12/12 [0.76, 1.00] |
+| facing 30, hand | 12 | 6 | 0 | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 6/12 [0.25, 0.75] |
+| facing 30, no hand | 12 | 0 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 12/12 [0.76, 1.00] |
+| facing 60, hand | 12 | 7 | 0 | 0 | 5 | 0 | 0 | 0 | 0 | 0 | 7/12 [0.32, 0.81] |
+| facing 60, no hand | 12 | 0 | 0 | 0 | 12 | 0 | 0 | 0 | 0 | 0 | 0/12 [0.00, 0.24] |
+| facing 90, hand | 12 | 9 | 0 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 9/12 [0.47, 0.91] |
+| facing 90, no hand | 12 | 0 | 0 | 0 | 12 | 0 | 0 | 0 | 0 | 0 | 0/12 [0.00, 0.24] |
+| facing change | 6 | 0 | 0 | 0 | 0 | 0 | 6 | 0 | 0 | 0 | 0/6 [0.00, 0.39] |
+| **all** | 102 | 28 | 24 | 12 | 32 | 0 | 6 | 0 | 0 | 0 | 52/102 [0.41, 0.60] |
+| **feasible** | 78 | 28 | 24 | 12 | 8 | 0 | 6 | 0 | 0 | 0 | 52/78 [0.56, 0.76] |
+
+##### Rule version 2
+
+| group | n | handover | set_down | timeout | no_standoff | no_route | stopped | failed | aborted | bringup_failed | success (Wilson 95 %) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| facing 0, hand | 12 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 12/12 [0.76, 1.00] |
+| facing 0, no hand | 12 | 0 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 12/12 [0.76, 1.00] |
+| facing 30, hand | 12 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 12/12 [0.76, 1.00] |
+| facing 30, no hand | 12 | 0 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 12/12 [0.76, 1.00] |
+| facing 60, hand | 12 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 12/12 [0.76, 1.00] |
+| facing 60, no hand | 12 | 0 | 0 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0/12 [0.00, 0.24] |
+| facing 90, hand | 12 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 12/12 [0.76, 1.00] |
+| facing 90, no hand | 12 | 0 | 0 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0/12 [0.00, 0.24] |
+| facing change | 6 | 3 | 0 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 3/6 [0.19, 0.81] |
+| **all** | 102 | 51 | 24 | 24 | 3 | 0 | 0 | 0 | 0 | 0 | 75/102 [0.64, 0.81] |
+| **feasible** | 78 | 51 | 24 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 75/78 [0.89, 0.99] |
+
+#### Feasibility
+
+| group | conditions | handover | set-down | feasible |
+|---|---|---|---|---|
+| facing 0, hand | 4 | 4 | 4 | 4 |
+| facing 0, no hand | 4 | 0 | 4 | 4 |
+| facing 30, hand | 4 | 4 | 4 | 4 |
+| facing 30, no hand | 4 | 0 | 4 | 4 |
+| facing 60, hand | 4 | 4 | 0 | 4 |
+| facing 60, no hand | 4 | 0 | 0 | 0 |
+| facing 90, hand | 4 | 4 | 0 | 4 |
+| facing 90, no hand | 4 | 0 | 0 | 0 |
+| facing change | 2 | 2 | 0 | 2 |
+| **all** | 34 | | | 26 |
+
+#### Human metrics
+
+Delivered episodes (handover, set_down); pooled SD: within condition, over conditions with at least two delivered episodes.
+
+##### Rule version 1
+
+| metric | n | mean | SD | pooled within-condition SD | conditions |
+|---|---|---|---|---|---|
+| time_outside_35_sec (s) | 52 | 30.3 | 18.9 | 0.583 | 17 |
+| time_outside_70_sec (s) | 52 | 27.1 | 18.5 | 0.501 | 17 |
+| outside_35_fraction () | 43 | 1 | 0 | 0 | 14 |
+| outside_70_fraction () | 43 | 0.768 | 0.352 | 0.00777 | 14 |
+| max_closing_near_mps (m/s) | 52 | 0.056 | 0.00365 | 0.00107 | 17 |
+| max_closing_far_mps (m/s) | 52 | 0.267 | 0.0538 | 0.00579 | 17 |
+| max_closing_speed_mps (m/s) | 52 | 0.125 | 0.0421 | 0.0263 | 17 |
+| max_speed_near_mps (m/s) | 52 | 0.0927 | 0.00541 | 0.00211 | 17 |
+| max_speed_far_mps (m/s) | 52 | 0.261 | 0.00482 | 0.00175 | 17 |
+| min_clearance_m (m) | 52 | 0.32 | 0.0602 | 0.00514 | 17 |
+| min_tcp_torso_clearance_m (m) | 52 | 0.277 | 0.04 | 0.000565 | 17 |
+| person_reach_m (m) | 28 | 0.343 | 0.0807 | 0.000582 | 9 |
+| waiting_sec (s) | 52 | 1.53 | 1.76 | 0.187 | 17 |
+| duration_sec (s) | 52 | 113 | 17.4 | 1.98 | 17 |
+
+##### Rule version 2
+
+| metric | n | mean | SD | pooled within-condition SD | conditions |
+|---|---|---|---|---|---|
+| time_outside_35_sec (s) | 75 | 32.9 | 25.4 | 0.98 | 25 |
+| time_outside_70_sec (s) | 75 | 29.4 | 24.7 | 0.602 | 25 |
+| outside_35_fraction () | 63 | 1 | 0 | 0 | 21 |
+| outside_70_fraction () | 63 | 0.748 | 0.372 | 0.00945 | 21 |
+| max_closing_near_mps (m/s) | 75 | 0.0565 | 0.00435 | 0.00233 | 25 |
+| max_closing_far_mps (m/s) | 75 | 0.267 | 0.053 | 0.00497 | 25 |
+| max_closing_speed_mps (m/s) | 75 | 0.125 | 0.0377 | 0.0294 | 25 |
+| max_speed_near_mps (m/s) | 75 | 0.093 | 0.0053 | 0.00182 | 25 |
+| max_speed_far_mps (m/s) | 75 | 0.261 | 0.00476 | 0.00147 | 25 |
+| min_clearance_m (m) | 75 | 0.317 | 0.0606 | 0.00208 | 25 |
+| min_tcp_torso_clearance_m (m) | 75 | 0.247 | 0.0597 | 0.000443 | 25 |
+| person_reach_m (m) | 51 | 0.389 | 0.117 | 0.00049 | 17 |
+| waiting_sec (s) | 75 | 2.14 | 1.84 | 0.258 | 25 |
+| duration_sec (s) | 75 | 115 | 20.8 | 1.59 | 25 |
+
+#### In-view times and their geometric best
+
+Geometric best: a lower bound along the route at the gate's speed x the ramp, no waiting (the measured times include the wait at the pre-standoff).
+
+| version | group | n | outside 35 (s) | best 35 (s) | outside 70 (s) | best 70 (s) |
+|---|---|---|---|---|---|---|
+| 1 | facing 0, hand | 6 | 41.1 | 3.85 | 36 | 3.85 |
+| 1 | facing 0, no hand | 12 | 44.1 | 40 | 36 | 33.2 |
+| 1 | facing 30, hand | 6 | 40.2 | 2.74 | 40.2 | 0 |
+| 1 | facing 30, no hand | 12 | 43.4 | 38.1 | 43.4 | 38.1 |
+| 1 | facing 60, hand | 7 | 5.44 | 0 | 0 | 0 |
+| 1 | facing 90, hand | 9 | 0 | 0 | 0 | 0 |
+| 2 | facing 0, hand | 12 | 41.4 | 2.89 | 36.1 | 2.89 |
+| 2 | facing 0, no hand | 12 | 44.5 | 40 | 36.5 | 33.2 |
+| 2 | facing 30, hand | 12 | 40.3 | 2.33 | 40.3 | 0 |
+| 2 | facing 30, no hand | 12 | 43.6 | 38.1 | 43.6 | 38.1 |
+| 2 | facing 60, hand | 12 | 6.24 | 0 | 0 | 0 |
+| 2 | facing 90, hand | 12 | 0 | 0 | 0 | 0 |
+| 2 | facing change | 3 | 118 | 2.74 | 110 | 0 |
+
+#### Flakes
+
+Every row, retries included (single bringup retries: the runner's summary).
+
+- 204 episodes, 244 rows
+- bringups that failed twice: 22
+- failed before TRANSIT: attach object: 12, slow base: 4
+- stopped before TRANSIT: start: 2
+- aborted before TRANSIT: none
+- retries that then delivered: 20
+
+#### Proposed minimum meaningful differences
+
+**These are proposals for the user to lock before Stage 1. They are not decisions.**
+
+| metric | pooled within-condition SD | floor | proposal |
+|---|---|---|---|
+| time_outside_35_sec (s) | 0.845 | 2 | 2 |
+| time_outside_70_sec (s) | 0.564 | 2 | 2 |
+| outside_35_fraction () | 0 | 0.05 | 0.05 |
+| outside_70_fraction () | 0.00882 | 0.05 | 0.05 |
+| max_closing_near_mps (m/s) | 0.00193 | 0.01 | 0.01 |
+| max_closing_far_mps (m/s) | 0.00531 | 0.01 | 0.0106 |
+| max_closing_speed_mps (m/s) | 0.0282 | 0.01 | 0.0564 |
+| min_clearance_m (m) | 0.00362 | 0.02 | 0.02 |
+| person_reach_m (m) | 0.000523 | 0.03 | 0.03 |
+| waiting_sec (s) | 0.232 | 0.5 | 0.5 |
+| duration_sec (s) | 1.76 | 5 | 5 |
+| success rate, version 1 (52/102) | | | 0.10 |
+| success rate, version 2 (75/102) | | | 0.10 |
 
 ## Known limitations
 
@@ -419,7 +880,28 @@ Against the rule stated before the runs (stop within 0.5 s of sim time, no motio
   not behind `handover_safety`), and the release permit is not an interlock on
   the gripper: both are checked by the decision maker and audited by the
   recorder.
-- A pure rotation of the base is not slowed by the scale (only stopped at 0).
+- Stage 0: a pure rotation of the base was not slowed by the scale (only stopped
+  at 0). Since Stage 0.5 the governed gate clamps `|wz|` to 0.5 rad/s × the scale.
+  The corner speed columns are an upper bound (linear speed + |wz| × the corner
+  radius from `/odom`).
+- **The scan check** (Stage 0.5) is a software interlock in a simulation, not a
+  safety-rated function and not a person detector: it explains the scan's points
+  against hand-measured rectangles and the measured capsule. It cannot see a
+  shift of about 0.13 m or less, nothing above or below its plane (the extended
+  hand, the head, the gripper, the bottle), and nothing in the arm's shadow; at the
+  frontal standoff (facing 90°) it is `BLIND` through the offer. `BLIND` never ends
+  a jump hold: such an episode ends `stopped`, the intended fail-safe. A new piece
+  of furniture within the stop distance of the footprint, or within 1.0 m of the
+  person, stops the robot until it is added to `scan_static`. "Nothing at the
+  measured person" only blocks agreement (it holds a jump, it does not stop): a
+  biased measured person is otherwise held only by the scan's other two rules and
+  the measured stop distance, and the release permit does not consult the scan
+  (gating it would bring back the freeze at the facing-0° offer). `gpu_lidar` renders
+  visuals: a real 2D lidar would also see the person's legs under the plane and
+  miss the visual-only lap.
+- Late faults arm at `APPROACH`, the first phase after the base stands at the
+  pre-standoff; the dropouts and stales of the late-fault set still count from
+  1.2 m, which the route out of the pick slot crosses during AWAY.
 - Near the reach limit at scale 0.3 the MPC's base parks under its 0.01 m/s
   deadband before the TCP is within 5 mm (see Gazebo check 6); the handover
   MPC therefore reaches to 15 mm. The MPC's cost and deadband are unchanged.
@@ -446,12 +928,16 @@ Against the rule stated before the runs (stop within 0.5 s of sim time, no motio
 
 | File | What |
 |---|---|
-| `src/ranger_sim/scripts/handover_core.py` | geometry, candidates, poses, ramp, routes, `Decisions` / `RuleDecisions`, config |
+| `src/ranger_sim/scripts/handover_core.py` | geometry, candidates, poses, ramp, routes, `Decisions` / `RuleDecisions` (rule version 1) |
+| `src/ranger_sim/scripts/handover_config.py` | the shared parameters and their checks (re-exported by `handover_core`) |
+| `src/ranger_sim/scripts/handover_rules_v2.py` | `RuleDecisionsV2` (Stage 0.5) |
+| `src/ranger_sim/scripts/handover_scan.py` | the scan check: classes, expectation, `ScanCheck` (Stage 0.5) |
 | `src/ranger_sim/scripts/person_proxy.py` | `PersonScript`, `FaultInjector`, the person node |
 | `src/ranger_sim/scripts/handover_safety.py` | `SafetyRules`, the hard limits node |
 | `src/ranger_sim/scripts/handover_baseline.py` | the rule baseline (a `WbmpcReachDemo`) |
 | `src/ranger_sim/scripts/handover_recorder.py` | `EpisodeMetrics`, the CSV row |
 | `src/ranger_sim/launch/handover_baseline.launch.py`, `handover_common.py` | the launch |
 | `src/ranger_sim/config/handover.yaml` | every threshold with its source |
-| `src/ranger_sim/tools/run_handover_batch.py` | the episode sets |
-| `src/ranger_sim/test/test_handover_*.py`, `test_person_proxy.py`, `test_run_handover_batch.py` | tests (`test_handover_sim.py`: Gazebo, GPU) |
+| `src/ranger_sim/tools/run_handover_batch.py` | the episode sets, repetitions, retry, resume |
+| `src/ranger_sim/tools/analyze_handover_results.py` | every table, the feasibility, the fault verdicts, the proposals (Stage 0.5) |
+| `src/ranger_sim/test/test_handover_*.py`, `test_person_proxy.py`, `test_run_handover_batch.py`, `test_analyze_handover_results.py` | tests (`test_handover_sim.py`: Gazebo, GPU) |

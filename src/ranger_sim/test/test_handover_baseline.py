@@ -187,13 +187,17 @@ class _Scripted:
         self.calls.append(("scale", clearance_m))
         return 0.42
 
-    def wait_or_go(self, waited_sec, hand_extended):
+    def wait_or_go(self, waited_sec, hand_extended, place_available):
         self.calls.append(("wait", hand_extended))
         return core.PLACE if waited_sec >= 1.0 else core.WAIT
 
     def should_rechoose(self, facing_at_choice, facing_now, rechoices):
         self.calls.append(("rechoose", rechoices))
         return False
+
+    def plan_route(self, start, goal, person):
+        self.calls.append(("route", goal))
+        return core.route(start, goal, person, CFG)
 
 
 def test_the_set_down_hovers_lowers_and_ends_on_the_place_topic(recorded, monkeypatch):
@@ -394,7 +398,8 @@ def test_the_injected_decisions_are_the_only_source_of_the_four_decisions(record
     node.run()
 
     assert published == [0.42]
-    assert {kind for kind, _ in decisions.calls} == {"scale", "choose", "wait", "rechoose"}
+    kinds = {kind for kind, _ in decisions.calls}
+    assert kinds == {"scale", "choose", "wait", "rechoose", "route"}
 
 
 def test_the_rule_decisions_are_the_default(make_node):
@@ -516,3 +521,173 @@ def test_main_runs_the_baseline(monkeypatch):
     baseline.main()
 
     assert seen == [baseline.HandoverBaseline]
+
+
+# ---- Stage 0.5, Task 1: the slow base of the pick prefix ------------------------------------
+
+
+def _leg_rig(node, monkeypatch, speed_mps):
+    """Rig a scripted leg without a sim: the base creeps at `speed_mps` along x; return logs."""
+    world, pose, logs = _World(), [0.0, 0.0, 0.0], {"info": [], "warn": [], "error": []}
+
+    def creep(w):
+        pose[0] += speed_mps * SPIN_SEC
+
+    world.on_spin.append(creep)
+    monkeypatch.setattr(baseline.rclpy, "spin_once", world.spin)
+    monkeypatch.setattr(node, "_clock_sec", lambda: world.t)
+    monkeypatch.setattr(node, "_odom_pose", lambda: tuple(pose))
+    monkeypatch.setattr(node, "_odom_fresh", lambda: True)
+    node._cmd_vel = SimpleNamespace(publish=lambda msg: None)
+    monkeypatch.setattr(node, "get_logger", lambda: SimpleNamespace(
+        **{level: lines.append for level, lines in logs.items()}))
+    return world, logs
+
+
+def test_a_slow_first_leg_fails_as_slow_base_and_names_the_scale_reason(make_node, monkeypatch):
+    node = make_node(execute=True)
+    world, logs = _leg_rig(node, monkeypatch, 0.008)
+    node._safety_state, node._scale_reason = "OK", ""
+
+    with pytest.raises(baseline.StepFailed) as failed:
+        node.drive_to_pose((2.0, 0.0, 0.0), "drive to the table")
+
+    assert failed.value.caption == baseline.SLOW_BASE
+    limit = baseline.PREFIX_LEG_LIMIT_SEC
+    assert limit < world.t <= limit + 2 * SPIN_SEC  # sim time, not the 90 s wall limit
+    line = next(e for e in logs["error"] if "scripted leg" in e)
+    assert "last command (0.250, 0.000, 0.000)" in line
+    assert "handover_safety 'OK', scale reason ''" in line
+    assert "mean speed 0.008 m/s" in line
+
+
+def test_only_the_first_leg_is_guarded_and_a_failed_leg_is_logged(make_node, monkeypatch):
+    node = make_node(execute=True, drive_timeout=0.3, prefix_leg_limit=1.0)
+    world, logs = _leg_rig(node, monkeypatch, 0.25)
+    assert node.drive_to_pose((0.1, 0.0, 0.0), "first leg")  # 0.4 s of sim time
+    node._safety_state, node._scale_reason = "OK", "no scale request"
+
+    pose_before = world.t
+    reached = node._drive_leg((1.0e6, 0.0, 0.0), 0.25)  # longer than prefix_leg_limit
+
+    assert not reached and world.t - pose_before > 1.0
+    line = next(e for e in logs["error"] if "scripted leg" in e)
+    assert "scale reason 'no scale request'" in line
+
+
+def test_a_slow_base_in_the_prefix_ends_the_episode_as_a_failed_step(recorded, monkeypatch):
+    node, calls, _ = recorded(_World(extend_at=1.0))
+
+    def slow(pose, label, speed=None):
+        raise baseline.StepFailed(baseline.SLOW_BASE)
+
+    monkeypatch.setattr(node, "drive_to_pose", slow)
+
+    assert not node.run()
+
+    assert node.phases[-1] == "FAILED: slow base"
+    assert [label for kind, label in calls if kind == "arm"] == ["'home'", "carry pose"]
+
+
+def test_the_prefix_leg_limit_must_be_positive(make_node):
+    with pytest.raises(ValueError, match="prefix_leg_limit"):
+        make_node(prefix_leg_limit=0.0)
+
+
+# ---- Stage 0.5, Tasks 5 and 6: rule version 2 and no_route ----------------------------------
+
+
+def _offer_targets(node, monkeypatch, calls):
+    """Record the offer target's position as well as its label."""
+    targets = []
+
+    def reach_pose(position, yaw, label):
+        targets.append(position)
+        calls.append(("target", label))
+        return True
+
+    monkeypatch.setattr(node, "reach_pose", reach_pose)
+    return targets
+
+
+@pytest.mark.parametrize("version, outcome", [(1, "no_standoff"), (2, "timeout")])
+def test_a_person_who_never_reaches_at_facing_90(recorded, version, outcome):
+    node, calls, _ = recorded(_World(facing_deg=90.0), rule_version=version)
+
+    assert node.run()
+
+    assert node.phases[-1] == f"DONE: {outcome}"
+    if version == 2:
+        assert node._episode.waited_sec >= CFG.hand_wait_long_sec
+
+
+def test_version_1s_offer_target_is_unchanged(recorded, monkeypatch):
+    node, calls, world = recorded(_World(extend_at=1.0, take_at=4.0), rule_version=1)
+    targets = _offer_targets(node, monkeypatch, calls)
+
+    node.run()
+
+    standoff = node._episode.standoff
+    expected, _ = core.offer_pose(world.person(), standoff.pose, CFG)
+    assert standoff.offer_shift == 0.0
+    assert targets[0] == pytest.approx(expected)
+
+
+def test_version_2_offers_at_the_shifted_point(recorded, monkeypatch):
+    world = _World(extend_at=1.0, take_at=4.0)
+    hand = (PERSON_XY[0] + 0.25, PERSON_XY[1] + 0.18, 0.63)  # the left hand at rest
+    monkeypatch.setattr(world, "person", lambda: core.PersonState(
+        *PERSON_XY, 0.0, hand, world.t >= 1.0, world.t >= 4.0, world.t))
+    node, calls, _ = recorded(world, rule_version=2)
+    targets = _offer_targets(node, monkeypatch, calls)
+
+    node.run()
+
+    standoff = node._episode.standoff
+    assert standoff.offer_shift == pytest.approx(CFG.offer_side_shift)
+    expected, _ = core.offer_pose(world.person(), standoff.pose, CFG, CFG.offer_side_shift)
+    assert targets[0] == pytest.approx(expected)
+    assert node.phases[-1] == "DONE: handover"
+
+
+def test_no_route_ends_the_episode_without_a_retreat_drive(recorded, monkeypatch):
+    node, calls, _ = recorded(_World(extend_at=1.0), rule_version=2)
+    monkeypatch.setattr(node, "_odom_pose", lambda: (-2.0, 0.0, math.pi))  # routes need one
+    real = node.decisions.plan_route
+
+    def blocked_to_the_standoff(start, goal, person):
+        standoff = node._episode.standoff
+        if standoff is not None and goal == standoff.pre_pose:
+            return None
+        return real(start, goal, person)
+
+    monkeypatch.setattr(node.decisions, "plan_route", blocked_to_the_standoff)
+
+    assert node.run()
+
+    assert node.phases[-1] == "DONE: no_route"
+    drives = [label for kind, label in calls if kind == "drive"]
+    assert not any("pre-standoff" in label for label in drives)
+    assert "MPC base box" not in node.captions
+
+
+@pytest.mark.parametrize("facing, available", [(0.0, True), (90.0, False)])
+def test_the_place_availability_reaches_the_decisions(recorded, facing, available):
+    seen = []
+
+    class Spy(core.RuleDecisions):
+        def wait_or_go(self, waited_sec, hand_extended, place_available=False):
+            seen.append(place_available)
+            return super().wait_or_go(waited_sec, hand_extended, place_available)
+
+    node, _, _ = recorded(_World(facing_deg=facing), decisions=Spy(CFG))
+    node.run()
+
+    assert seen and set(seen) == {available}  # facing 90: no free standoff reaches the table
+
+
+def test_the_rule_version_picks_the_decisions(make_node):
+    assert type(make_node().decisions).__name__ == "RuleDecisions"
+    assert type(make_node(rule_version=2).decisions).__name__ == "RuleDecisionsV2"
+    with pytest.raises(ValueError, match="rule_version"):
+        make_node(rule_version=3)

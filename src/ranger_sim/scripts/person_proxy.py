@@ -14,7 +14,7 @@ hand and takes the object by script, and publishes its state twice at
       handover_baseline and handover_safety see. Not latched: a dropout
       must look like silence to a late subscriber too.
   /person/fault_active (String, latched, on change)
-      the windowed faults active now (dropout, stale, jump), or empty.
+      the windowed faults active now (dropout, stale, jump; a late bias), or empty.
 
 PersonScript (pure, seeded): faces start_facing until the robot's footprint
 was farther than turn_distance from the torso axis, then facing_yaw. Once
@@ -34,7 +34,11 @@ trigger_distance]. The injector arms once the ground-truth base-to-torso
 distance has been at least trigger_distance (0: at once); bias and noise
 apply from then on, and window times count from the moment that distance
 next drops below trigger_distance. Twelve zeros: the measured
-sample is the ground-truth sample.
+sample is the ground-truth sample. With fault_phase set (Stage 0.5, late
+faults) trigger_distance is ignored: the injector arms and triggers at the
+first sample after /handover_baseline/phase showed that phase (APPROACH:
+the standoff is chosen and the robot stands at its pre-standoff), and the
+bias then grows from 0 over bias_ramp_sec (a drift; a jump stays a step).
 
 The models person_proxy and person_hand (models/*.sdf, spawned by the
 launch) follow the script through /world/<world_name>/set_pose, called
@@ -94,6 +98,10 @@ SHOULDER_HEIGHT_M = 1.00  # world z
 SEAT_HEIGHT_M = 0.435  # world z
 FACING_CHANGE_DELAY_SEC = 1.0
 TAKEN_OBJECT_POSE = [1.00, -0.62, 0.801]  # world
+# With fault_phase set, a bias grows from 0 over this long (0.0: a step). 0.3 m then
+# moves at most 0.06 m between two 20 Hz samples, under max_body_jump (0.15 m).
+BIAS_RAMP_SEC = 0.25
+PHASE_TOPIC = "/handover_baseline/phase"
 # Launch-argument defaults (handover_baseline.launch.py).
 PERSON_XY = (0.504, -0.858)
 REACTION_DELAY = [0.5, 1.0]
@@ -331,10 +339,13 @@ def _shifted(sample: PersonState, dx: float, dy: float) -> PersonState:
 class FaultInjector:
     """Turn a ground-truth sample into the measured one (None: nothing is published)."""
 
-    def __init__(self, faults: Faults, seed: int) -> None:
+    def __init__(self, faults: Faults, seed: int, phase_trigger: str = "",
+                 bias_ramp_sec: float = 0.0) -> None:
         self._f = faults
         self._rng = random.Random(seed)
         self._identity = not any(dataclasses.astuple(faults))
+        self._phase_trigger = phase_trigger
+        self._bias_ramp = bias_ramp_sec
         self._trigger: Optional[float] = None
         self._armed = False
         self._queue: list[PersonState] = []
@@ -359,19 +370,20 @@ class FaultInjector:
             names.append("stale")
         if t is not None and t >= f.jump_at - TIME_EPS_SEC and (f.jump_x or f.jump_y):
             names.append("jump")
+        if t is not None and self._phase_trigger and (f.bias_x or f.bias_y):
+            names.append("bias")  # late only: a Stage 0 bias is on from arming, no edge
         return "+".join(names)
 
-    def step(self, sample: PersonState, now: float,
-             robot_distance: float) -> Optional[PersonState]:
-        """
-        Return the measured sample for ground truth `sample` at `now`.
-
-        `robot_distance`: ground-truth base_footprint origin to torso axis (m),
-        for the trigger.
-        """
-        if self._identity:
-            return sample
+    def _arm(self, now: float, robot_distance: float, phase: Optional[str]) -> None:
         f = self._f
+        if self._phase_trigger:
+            # Armed and triggered at the first sample at that phase of the baseline, or
+            # at a later one should a phase shorter than one tick be missed; no phase
+            # yet, or a latched DONE: / FAILED:, never matches.
+            if not self._armed and phase in core.PHASES and (
+                    core.PHASES.index(phase) >= core.PHASES.index(self._phase_trigger)):
+                self._armed, self._trigger = True, now
+            return
         # Armed once the robot has been at least trigger_distance away: the pick
         # slot is ~1 m from the person, so "first below 1.2 m" would otherwise
         # fire at startup, during the pick (Gazebo, 2026-11-26).
@@ -379,13 +391,34 @@ class FaultInjector:
                                 or (math.isfinite(robot_distance)
                                     and robot_distance >= f.trigger_distance)):
             self._armed = True
+        if self._armed and self._trigger is None and (f.trigger_distance == 0.0
+                                                      or robot_distance < f.trigger_distance):
+            self._trigger = now
+
+    def _bias(self, t: Optional[float]) -> tuple[float, float]:
+        """Return the bias; with a phase trigger it grows from 0 over bias_ramp_sec (a drift)."""
+        f, ramp = self._f, 1.0
+        if self._phase_trigger and self._bias_ramp > 0.0:
+            ramp = min(1.0, max(0.0, t or 0.0) / self._bias_ramp)
+        return f.bias_x * ramp, f.bias_y * ramp
+
+    def step(self, sample: PersonState, now: float, robot_distance: float,
+             phase: Optional[str] = None) -> Optional[PersonState]:
+        """
+        Return the measured sample for ground truth `sample` at `now`.
+
+        `robot_distance`: ground-truth base_footprint origin to torso axis (m),
+        for the distance trigger; `phase`: the baseline's latest phase (None:
+        none yet), for the phase trigger.
+        """
+        if self._identity:
+            return sample
+        f = self._f
+        self._arm(now, robot_distance, phase)
         if not self._armed:
             return sample
-        if self._trigger is None and (f.trigger_distance == 0.0
-                                      or robot_distance < f.trigger_distance):
-            self._trigger = now
         t = self._since_trigger(now)
-        dx, dy = f.bias_x, f.bias_y
+        dx, dy = self._bias(t)
         if f.noise_std > 0.0:
             dx += self._rng.gauss(0.0, f.noise_std)
             dy += self._rng.gauss(0.0, f.noise_std)
@@ -431,6 +464,7 @@ class PersonProxy(Node):
         self._sent: dict[str, tuple] = {}  # model -> last (world xyz, yaw) sent
         self._pending: dict[str, object] = {}  # model -> future of the last set_pose
         self._fault_active: Optional[str] = None
+        self._phase: Optional[str] = None  # the baseline's latest phase (fault_phase)
         self._object_moved = False
         self._warned = {"set_pose": False}
         self._tf_buffer = Buffer()
@@ -448,6 +482,7 @@ class PersonProxy(Node):
         self._pose_client = self.create_client(SetEntityPose, f"/world/{self._world}/set_pose")
         self.create_subscription(Odometry, "/odom", self._on_odom, 10)
         self.create_subscription(String, f"/grasp/{self._object}/state", self._on_grasp, 10)
+        self.create_subscription(String, PHASE_TOPIC, self._on_phase, LATCHED_QOS)
         self._timer = self.create_timer(period, self._tick)
         self.get_logger().info(
             f"Person proxy at ({self._settings.x:.3f}, {self._settings.y:.3f}), facing "
@@ -481,39 +516,55 @@ class PersonProxy(Node):
         for name, values in triples.items():
             if len(values) != 3 or not all(map(math.isfinite, values)):
                 raise ValueError(f"{name} must be 3 finite values, got {values}")
+        self._settings = self._script_settings(positive, triples, cfg.footprint)
+        self._seat_z = positive["seat_height"] + core.ODOM_Z_OFFSET_M
+        self._taken_pose = tuple(triples["taken_object_pose"])
+        self._world = p("world_name", "small_house").value
+        self._object = p("object_name", "vitamin_bottle").value
+        seed = p("seed", 0).value
+        self._script = PersonScript(self._settings, seed)
+        self._injector = self._declare_faults(seed)
+        return 1.0 / positive["rate"]
+
+    def _script_settings(self, positive: dict, triples: dict,
+                         footprint: core.Rect) -> ScriptSettings:
+        """Declare and check the episode's person parameters; return the script's settings."""
+        p = self.declare_parameter
         side = p("hand_side", "left").value
         if side not in HAND_SIDES:
             raise ValueError(f"hand_side must be one of {sorted(HAND_SIDES)}, got '{side}'")
-        delay = check_delay(p("reaction_delay", REACTION_DELAY).value)
-        faults = parse_faults(p("faults", [0.0] * len(FAULT_FIELDS)).value)
-        seed = p("seed", 0).value
         facing_change_delay = p("facing_change_delay", FACING_CHANGE_DELAY_SEC).value
         if facing_change_delay < 0.0:
             raise ValueError(
                 f"facing_change_delay must not be negative, got {facing_change_delay}")
-        self._settings = ScriptSettings(
+        return ScriptSettings(
             x=p("person_x", PERSON_XY[0]).value, y=p("person_y", PERSON_XY[1]).value,
             start_facing=p("start_facing", START_FACING_RAD).value,
             facing_yaw=p("facing_yaw", 0.0).value,
             facing_change=p("facing_change", 0.0).value,
             facing_change_delay=facing_change_delay,
             hand_side=HAND_SIDES[side], hand_extends=p("hand_extends", True).value,
-            reaction_delay=delay, turn_distance=positive["turn_distance"],
+            reaction_delay=check_delay(p("reaction_delay", REACTION_DELAY).value),
+            turn_distance=positive["turn_distance"],
             notice_distance=positive["notice_distance"], still_speed=positive["still_speed"],
             still_sec=positive["still_sec"], hand_speed=positive["hand_speed"],
             hand_rest=tuple(triples["hand_rest"]),
             hand_extended=tuple(triples["hand_extended"]),
             take_reach=positive["take_reach"], shoulder_height=positive["shoulder_height"],
-            footprint=cfg.footprint,
+            footprint=footprint,
         )
-        self._seat_z = positive["seat_height"] + core.ODOM_Z_OFFSET_M
-        self._taken_pose = tuple(triples["taken_object_pose"])
-        self._world = p("world_name", "small_house").value
-        self._object = p("object_name", "vitamin_bottle").value
-        self._script = PersonScript(self._settings, seed)
+
+    def _declare_faults(self, seed: int) -> FaultInjector:
+        """Declare and check the fault parameters; return the injector."""
+        p = self.declare_parameter
+        faults = parse_faults(p("faults", [0.0] * len(FAULT_FIELDS)).value)
+        phase = p("fault_phase", "").value
+        core.check_choice("fault_phase", phase, ("",) + core.PHASES)
+        ramp = p("bias_ramp_sec", BIAS_RAMP_SEC).value
+        if not (math.isfinite(ramp) and ramp >= 0.0):
+            raise ValueError(f"bias_ramp_sec must not be negative, got {ramp}")
         # A second stream from the same seed: the delays do not depend on the faults.
-        self._injector = FaultInjector(faults, seed + 1)
-        return 1.0 / positive["rate"]
+        return FaultInjector(faults, seed + 1, phase, ramp)
 
     def _now(self) -> float:
         """Node clock (sim time in the sim) in seconds."""
@@ -536,6 +587,9 @@ class PersonProxy(Node):
 
     def _on_grasp(self, msg: String) -> None:
         self._detached = msg.data == "detached"
+
+    def _on_phase(self, msg: String) -> None:
+        self._phase = msg.data
 
     def _tcp(self, now: float) -> tuple[Optional[Point3], float]:
         """TCP in odom from TF and its speed since the last tick; (None, inf) without TF."""
@@ -615,7 +669,7 @@ class PersonProxy(Node):
         self._publish(GROUND_TRUTH, truth)
         distance = (math.inf if robot.base is None
                     else math.hypot(robot.base[0] - truth.x, robot.base[1] - truth.y))
-        measured = self._injector.step(truth, now, distance)
+        measured = self._injector.step(truth, now, distance, self._phase)
         if measured is not None:
             self._publish(MEASURED, measured)
         active = self._injector.active(now)
@@ -631,6 +685,7 @@ SPIN_PERIOD_SEC = 0.1
 
 
 def main() -> None:
+    """Run person_proxy until Ctrl-C / SIGTERM."""
     # SIGINT / SIGTERM only set a flag (handover_core.run_until_signal).
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = PersonProxy()

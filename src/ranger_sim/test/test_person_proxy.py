@@ -562,3 +562,103 @@ def test_faults_arm_only_after_the_robot_was_away():
     assert out[1.5].x == pytest.approx(PERSON_XY[0] + 0.3)  # armed while away: bias on
     missing = [t for t, s in out.items() if s is None]
     assert missing[0] == pytest.approx(2.2) and missing[-1] == pytest.approx(2.45)
+
+
+# ---- Stage 0.5: faults armed at a phase of the baseline ------------------------------------
+
+
+def _feed_phases(injector, phases, start=0.0):
+    """Step once per DT through `phases` (None: no phase yet); return [(t, sample)]."""
+    out, t = [], start
+    for phase in phases:
+        out.append((t, injector.step(_sample(t), t, 0.8, phase)))
+        t = round(t + DT, 6)
+    return out
+
+
+@pytest.mark.parametrize("phase", [None, "PICK", "AWAY", "TRANSIT", "DONE: no_standoff"])
+def test_a_phase_trigger_never_arms_at_another_phase(phase):
+    injector = person.FaultInjector(_faults(jump_x=0.3, trigger_distance=1.2), seed=0,
+                                    phase_trigger="APPROACH")
+
+    out = _feed_phases(injector, [phase] * 40)
+
+    assert all(s.x == pytest.approx(PERSON_XY[0]) for _, s in out)
+    assert injector.active(out[-1][0]) == ""
+
+
+def test_a_late_jump_is_in_the_first_sample_at_the_phase_and_stays():
+    injector = person.FaultInjector(_faults(jump_x=0.3, trigger_distance=1.2), seed=0,
+                                    phase_trigger="APPROACH")
+
+    out = _feed_phases(injector, ["TRANSIT"] * 5 + ["APPROACH"] * 5 + ["OFFER"] * 5)
+
+    xs = [s.x - PERSON_XY[0] for _, s in out]
+    assert xs[:5] == pytest.approx([0.0] * 5)
+    assert xs[5:] == pytest.approx([0.3] * 10)  # armed for good, whatever the next phase
+
+
+def test_a_late_bias_ramps_in_at_most_0_06_m_per_sample():
+    injector = person.FaultInjector(_faults(bias_x=0.3, trigger_distance=1.2), seed=0,
+                                    phase_trigger="APPROACH", bias_ramp_sec=0.25)
+
+    out = _feed_phases(injector, ["TRANSIT"] * 3 + ["APPROACH"] * 10)
+
+    xs = [s.x - PERSON_XY[0] for _, s in out]
+    steps = [b - a for a, b in zip(xs, xs[1:])]
+    assert max(steps) <= 0.06 + 1e-9
+    assert xs[2] == pytest.approx(0.0) and xs[3] == pytest.approx(0.0)  # 0 at the edge
+    assert xs[3 + 5:] == pytest.approx([0.3] * 5)  # complete after 0.25 s
+
+
+def test_without_a_phase_trigger_the_bias_ramp_changes_nothing():
+    injector = person.FaultInjector(_faults(bias_x=0.3, trigger_distance=0.0), seed=0,
+                                    bias_ramp_sec=0.25)
+
+    assert injector.step(_sample(0.0), 0.0, 5.0, "PICK").x == pytest.approx(PERSON_XY[0] + 0.3)
+
+
+def test_the_node_passes_the_baseline_phase_to_the_injector(make_node):
+    faults = [0.0] * 12
+    faults[9], faults[11] = 0.3, 1.2  # jump_x, trigger_distance
+    sim = make_node(faults=faults, fault_phase="APPROACH")
+    sim.odom((-2.0, 0.0, 0.0))
+    sim.tick(3)
+    assert _pose(sim.topic(person.MEASURED, "body_pose")[-1])[0] == pytest.approx(PERSON_XY[0])
+
+    sim.node._on_phase(String(data="APPROACH"))
+    sim.tick()
+
+    assert _pose(sim.topic(person.MEASURED, "body_pose")[-1])[0] == pytest.approx(
+        PERSON_XY[0] + 0.3)
+
+
+@pytest.mark.parametrize("name, value", [("fault_phase", "DONE: handover"),
+                                         ("fault_phase", "approach"), ("bias_ramp_sec", -0.1)])
+def test_bad_late_fault_parameters_fail_at_start(make_node, name, value):
+    with pytest.raises(ValueError, match=name):
+        make_node(**{name: value})
+
+
+def test_a_late_bias_is_active_from_its_phase_and_a_stage_0_bias_never():
+    # The recorder times the stop from /person/fault_active: a late bias needs an edge.
+    late = person.FaultInjector(_faults(bias_x=0.3, trigger_distance=1.2), seed=0,
+                                phase_trigger="APPROACH", bias_ramp_sec=0.25)
+    _feed_phases(late, ["TRANSIT"] * 3)
+    assert late.active(0.15) == ""
+    _feed_phases(late, ["APPROACH"] * 2, start=0.15)
+    assert late.active(0.2) == "bias"
+
+    stage_0 = person.FaultInjector(_faults(bias_x=0.3, trigger_distance=0.0), seed=0)
+    stage_0.step(_sample(0.0), 0.0, 5.0)
+    assert stage_0.active(0.0) == ""
+
+
+def test_a_phase_trigger_arms_at_a_later_phase_if_its_own_was_missed():
+    # Review fix: a phase shorter than one tick must not leave the fault unarmed.
+    injector = person.FaultInjector(_faults(jump_x=0.3, trigger_distance=1.2), seed=0,
+                                    phase_trigger="APPROACH")
+
+    out = _feed_phases(injector, ["TRANSIT"] * 2 + ["OFFER"] * 2)
+
+    assert [s.x - PERSON_XY[0] for _, s in out] == pytest.approx([0.0, 0.0, 0.3, 0.3])

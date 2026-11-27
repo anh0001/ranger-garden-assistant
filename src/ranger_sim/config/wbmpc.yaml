@@ -20,6 +20,10 @@ base_handover_gate:
     # Governed mode only (~/set_governed, docs/sim_handover_baseline.md): NAVIGATE
     # clamps the linear speed to nav_max_speed x scale; config/nav2_sim.yaml vx_max.
     nav_max_speed: 0.26
+    # Governed NAVIGATE also clamps |wz| to nav_max_yaw_rate x scale (rad/s):
+    # pick_place_demo's BASE_MAX_YAW_RATE. At scale 0.3 a turn in place moves a
+    # footprint corner (0.47 m out) at 0.07 m/s, under the 0.078 m/s translation.
+    nav_max_yaw_rate: 0.5
     speed_scale_timeout: 0.5 # s: governed, an older ~/speed_scale stops the base
 
 whole_body_mpc:
