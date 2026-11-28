@@ -662,3 +662,96 @@ def test_a_phase_trigger_arms_at_a_later_phase_if_its_own_was_missed():
     out = _feed_phases(injector, ["TRANSIT"] * 2 + ["OFFER"] * 2)
 
     assert [s.x - PERSON_XY[0] for _, s in out] == pytest.approx([0.0, 0.0, 0.3, 0.3])
+
+
+# ---- the occupied cue (Stage 1) ------------------------------------------------------------
+
+
+SEEDS = range(1000)
+
+
+def test_the_cue_defaults_keep_the_stage_0_5_person():
+    settings = _settings()
+
+    assert (settings.occupied, settings.extend_from_occupied) == (False, False)
+    assert person.PersonScript(settings, seed=3).extends is True
+    assert person.PersonScript(_settings(hand_extends=False), seed=3).extends is False
+    assert person.PersonScript(settings, seed=3).step(0.0, _view(FAR)).occupied is False
+
+
+@pytest.mark.parametrize("occupied, share", [(False, 0.9), (True, 0.1)])
+def test_with_the_cue_the_hand_extends_by_its_probability(occupied, share):
+    settings = _settings(occupied=occupied, extend_from_occupied=True, hand_extends=False)
+
+    drawn = [person.PersonScript(settings, seed).extends for seed in SEEDS]
+
+    assert sum(drawn) / len(drawn) == pytest.approx(share, abs=0.03)
+    assert drawn == [person.PersonScript(settings, seed).extends for seed in SEEDS]
+
+
+def test_the_cue_draw_does_not_move_the_delays():
+    plain = _settings()
+    cued = _settings(occupied=True, extend_from_occupied=True)
+
+    for seed in range(50):
+        assert person.PersonScript(cued, seed)._delay() == \
+            person.PersonScript(plain, seed)._delay()
+
+
+def test_the_true_flag_is_in_the_persons_state():
+    script = person.PersonScript(_settings(occupied=True), seed=0)
+
+    assert script.step(0.0, _view(FAR)).occupied is True
+
+
+def test_a_certain_misreading_inverts_the_measured_flag_only():
+    truth = dataclasses.replace(_sample(0.0), occupied=True)
+    wrong = person.FaultInjector(_faults(), seed=0, occupied_error_prob=1.0)
+    right = person.FaultInjector(_faults(), seed=0, occupied_error_prob=0.0)
+
+    assert wrong.step(truth, 0.0, 5.0).occupied is False
+    assert truth.occupied is True
+    assert right.step(truth, 0.0, 5.0) is truth  # still the identity
+
+
+def test_a_misreading_is_drawn_once_per_episode():
+    truth = dataclasses.replace(_sample(0.0), occupied=False)
+    readings = []
+    for seed in range(400):
+        injector = person.FaultInjector(_faults(noise_std=0.01), seed=seed,
+                                        occupied_error_prob=0.25)
+        flags = {injector.step(dataclasses.replace(truth, stamp_sec=t), t, 5.0).occupied
+                 for t in (0.0, 0.05, 0.1, 0.15)}
+        assert len(flags) == 1  # a misreading, not flicker
+        readings.append(flags.pop())
+
+    assert sum(readings) / len(readings) == pytest.approx(0.25, abs=0.06)
+
+
+@pytest.mark.parametrize("name, value", [("extend_prob_idle", 1.5),
+                                         ("occupied_error_prob", -0.1)])
+def test_bad_cue_parameters_fail_at_start(make_node, name, value):
+    with pytest.raises(ValueError, match=name):
+        make_node(**{name: value})
+
+
+def test_the_node_publishes_the_flag_on_both_topic_sets(make_node):
+    sim = make_node(occupied=True, occupied_error_prob=1.0)
+    sim.odom(FAR)
+
+    sim.tick(3)
+
+    assert [m.data for m in sim.topic(person.GROUND_TRUTH, "occupied")] == [True] * 3
+    assert [m.data for m in sim.topic(person.MEASURED, "occupied")] == [False] * 3
+
+
+def test_the_yaml_probabilities_are_the_modules_defaults():
+    # handover_recorder draws the row's hand with the module's defaults.
+    import yaml
+
+    config = yaml.safe_load((PKG / "config" / "handover.yaml").read_text())
+    params = config["person_proxy"]["ros__parameters"]
+
+    assert params["extend_prob_idle"] == person.EXTEND_PROB_IDLE
+    assert params["extend_prob_occupied"] == person.EXTEND_PROB_OCCUPIED
+    assert params["occupied_error_prob"] == 0.0  # Stage 0.5's person by default

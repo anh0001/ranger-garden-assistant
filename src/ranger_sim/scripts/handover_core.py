@@ -13,6 +13,7 @@ are the world's; odom z = world z + ODOM_Z_OFFSET_M.
     by the decision maker
   * speed_scale(): the clearance ramp of the rule baseline
   * route(): the legs of a base drive that keep route_margin to the person
+    (direct_free(): whether it drives the direct leg)
     and static_margin to the base obstacles along the path the scripted
     pose controller drives (turn in place, then each body axis saturated on
     its own): direct, or via one waypoint on rings around the person
@@ -31,6 +32,7 @@ each comes from), not a validated one. Simulation only.
 """
 
 import dataclasses
+import functools
 import importlib.util
 import math
 from pathlib import Path
@@ -69,7 +71,7 @@ check_choice, parse_rects = _config.check_choice, _config.parse_rects
 
 @dataclasses.dataclass(frozen=True)
 class PersonState:
-    """A seated person: torso axis, facing, hand, and the two signals of the handover."""
+    """A seated person: torso axis, facing, hand, and the signals of the handover."""
 
     x: float
     y: float
@@ -78,6 +80,8 @@ class PersonState:
     hand_extended: bool
     take: bool
     stamp_sec: float
+    # Stage 1: the person's hands are busy (an observable cue; handover_person.py).
+    occupied: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -386,15 +390,32 @@ ROUTE_ANGLES = 24  # waypoints per ring
 # Middle legs a two-waypoint search walks at most (the facing-change searches walked
 # 165-217; each walk is a few ms): a search without a free middle leg ends in None.
 MAX_MIDDLE_LEGS = 2000
+# Stage 1, speed only (the answers are the same): controller paths are cached, and a
+# rectangle whose distance to the footprint's bounding box clears the test by this slack
+# skips the polygon test (the footprint is inside its box: its gap is at least the box's).
+PATH_CACHE_SIZE = 8192
+BOX_SLACK_M = 1e-9
+
+
+def _box_gap(box: Rect, rect: Rect) -> float:
+    """Distance between two axis-aligned rectangles; 0 when they touch."""
+    dx = max(rect[0] - box[2], 0.0, box[0] - rect[2])
+    dy = max(rect[1] - box[3], 0.0, box[1] - rect[3])
+    return math.hypot(dx, dy)
 
 
 def _pose_free(pose: Pose2D, person: PersonState, cfg: HandoverConfig, margin: float) -> bool:
     if footprint_clearance(pose, cfg.footprint, person, cfg) < margin:
         return False
     corners = footprint_corners(pose, cfg.footprint)
-    if any(rect_gap(corners, rect) < cfg.static_margin for rect in cfg.base_obstacles):
-        return False
-    return not any(rect_gap(corners, rect) <= 0.0 for rect in cfg.base_keepouts)
+    xs, ys = [c[0] for c in corners], [c[1] for c in corners]
+    box = (min(xs), min(ys), max(xs), max(ys))
+    for rect in cfg.base_obstacles:
+        if _box_gap(box, rect) < cfg.static_margin + BOX_SLACK_M \
+                and rect_gap(corners, rect) < cfg.static_margin:
+            return False
+    return not any(_box_gap(box, rect) <= BOX_SLACK_M and rect_gap(corners, rect) <= 0.0
+                   for rect in cfg.base_keepouts)
 
 
 def _turn_free(xy: Point2, start_yaw: float, end_yaw: float, person: PersonState,
@@ -405,13 +426,20 @@ def _turn_free(xy: Point2, start_yaw: float, end_yaw: float, person: PersonState
                for i in range(steps + 1))
 
 
-def controller_path(start: Point2, end: Point2, yaw: float) -> list[Point2]:
+def controller_path(start: Point2, end: Point2, yaw: float) -> tuple[Point2, ...]:
     """
     Return points (ROUTE_STEP_M apart) of the pose controller's path at a fixed yaw.
 
     Each body axis moves at min(ceiling, gain x its error): with both errors
     large the base runs at 45 deg in its own frame, not straight at the goal.
+    Cached (PATH_CACHE_SIZE paths): the route searches walk the same legs again.
     """
+    return _controller_path((float(start[0]), float(start[1])), (float(end[0]), float(end[1])),
+                            float(yaw))
+
+
+@functools.lru_cache(maxsize=PATH_CACHE_SIZE)
+def _controller_path(start: Point2, end: Point2, yaw: float) -> tuple[Point2, ...]:
     c, s = math.cos(yaw), math.sin(yaw)
     x, y = start
     points, travelled = [(x, y)], 0.0
@@ -430,7 +458,7 @@ def controller_path(start: Point2, end: Point2, yaw: float) -> list[Point2]:
             points.append((x, y))
             travelled = 0.0
     points.append(tuple(end))
-    return points
+    return tuple(points)
 
 
 def _leg_free(start: Point2, end: Point2, yaw: float, person: PersonState, cfg: HandoverConfig,
@@ -499,6 +527,19 @@ def _two_waypoints(start: Pose2D, goal: Pose2D, person: PersonState, cfg: Handov
     return None
 
 
+def _route_margin(start: Pose2D, goal: Pose2D, person: PersonState,
+                  cfg: HandoverConfig) -> float:
+    """route_margin, or less when an end is already closer to the person than that."""
+    return min(cfg.route_margin,
+               footprint_clearance(start, cfg.footprint, person, cfg),
+               footprint_clearance(goal, cfg.footprint, person, cfg))
+
+
+def direct_free(start: Pose2D, goal: Pose2D, person: PersonState, cfg: HandoverConfig) -> bool:
+    """Whether route() drives start -> goal directly: the turn and the leg keep its margin."""
+    return _route_free(start, (goal,), person, cfg, _route_margin(start, goal, person, cfg))
+
+
 def route(start: Pose2D, goal: Pose2D, person: PersonState, cfg: HandoverConfig,
           max_waypoints: int = 1, direct_fallback: bool = True) -> Optional[tuple[Pose2D, ...]]:
     """
@@ -515,12 +556,10 @@ def route(start: Pose2D, goal: Pose2D, person: PersonState, cfg: HandoverConfig,
     waypoints. None is free: direct when direct_fallback (rule version 1: the
     safety layer still stops it), else None.
     """
-    margin = min(cfg.route_margin,
-                 footprint_clearance(start, cfg.footprint, person, cfg),
-                 footprint_clearance(goal, cfg.footprint, person, cfg))
     direct = (goal,)
-    if _route_free(start, direct, person, cfg, margin):
+    if direct_free(start, goal, person, cfg):
         return direct
+    margin = _route_margin(start, goal, person, cfg)
     best = _one_waypoint(start, goal, person, cfg, margin)
     if best is None and max_waypoints >= 2:
         best = _two_waypoints(start, goal, person, cfg, margin)

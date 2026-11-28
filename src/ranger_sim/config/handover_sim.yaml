@@ -1,0 +1,101 @@
+# Kinematic episode simulator of the handover study (Stage 1, docs/sim_handover_policy.md).
+# Not a ROS parameter file: scripts/handover_episode.py and the tools under tools/ read it.
+# SIM_DEFAULTS (handover_episode.py) mirrors the `timing` section and
+# test/test_handover_episode.py checks that the two agree.
+#
+# Sources: "fit" = tools/fit_handover_sim.py fit on repetitions 0 and 1 of the Stage 0.5
+# Gazebo logs (~/.ros/handover_results/stage0_5, never repetition 2); "code" = copied from
+# the code it names; "config" = from the config file it names; "starting value" =
+# engineering, not validated. The simulator models time, not dynamics: none of these is a
+# property of the real robot.
+timing:
+  # code: person_proxy and handover_recorder run at 20 Hz; handover_baseline polls every
+  # 0.05 s (wbmpc_reach_demo STATE_POLL_SEC).
+  tick_sec: 0.05
+  # config: base_approach_x 0.535 (pick_place_scenes.yaml small_house), y 0, yaw 0; the
+  # logs show the base at (0.530, 0.000, 0 deg) after the pick (5 mm tolerance).
+  pick_end_pose: [0.530, 0.0, 0.0]
+  # fit: a scripted leg stands this long before its first translation (the wheels steer)
+  # and then runs at this fraction of the command (grid over 66 distinct legs of the
+  # window: RMSE 0.88 s per leg).
+  leg_start_still_sec: 0.75
+  speed_factor: 0.94
+  # fit: the base stands while handover_baseline plans the route (direct: n 68, via one
+  # waypoint: n 74). Two waypoints (or no route found): starting value, no such plan in
+  # repetitions 0 and 1; two-waypoint searches took 1.9 to 3.4 s on this workstation.
+  plan_direct_sec: 0.04
+  plan_one_waypoint_sec: 0.29
+  plan_two_waypoint_sec: 2.0
+  # fit: APPROACH -> OFFER / PLACE: the MPC box, the gate's hand-over, the controller switch.
+  approach_switch_sec: 0.40
+  # fit: the MPC's reach to the offer, linear in the base's travel (pre-standoff -> park
+  # pose), never shorter than offer_reach_min_sec (the shortest logged reach); n 78.
+  offer_reach_base_sec: -0.60
+  offer_reach_per_m: 40.1
+  offer_reach_min_sec: 4.6
+  # fit: where the MPC parks the base: it advances from the pre-standoff towards the
+  # standoff until its shoulder is this close (plan view) to the target, at most to the
+  # standoff. Fitted by the footprint clearance at the logged park pose (offer: mean
+  # error 0.019 m, max 0.069 m, n 76; place: 0.011 m, 0.018 m, n 32).
+  park_reach_offer_m: 0.625
+  park_reach_place_m: 0.615
+  # The TCP stops this far short of the offer, towards the robot's shoulder: the 9.1 to
+  # 9.7 mm tracking error of docs/sim_handover_baseline.md (not refitted by the tool).
+  tcp_shortfall_m: 0.009
+  # fit: the set-down: hover reach, then the slide down (place_hover_height -
+  # place_tcp_height at retreat_speed, plus an overhead), then the set-down slide.
+  hover_reach_sec: 8.38
+  slide_overhead_sec: 0.34
+  set_down_sec: 0.25
+  # fit: RELEASE -> RETREAT (permit, gripper, detach).
+  release_sec: 0.10
+  # fit: the back-off slide (retreat_distance at retreat_speed, plus an overhead), the arm
+  # back to MoveIt and the base back to navigation, the carry pose.
+  back_off_overhead_sec: 0.30
+  hand_back_sec: 0.39
+  carry_sec: 2.43
+  # config: handover_baseline drive_timeout (handover.yaml); wall time taken as sim time.
+  drive_timeout_sec: 90.0
+
+# ---- training distribution (Stage 1, scripts/handover_env.py ENV_DEFAULTS mirrors the three
+# sections below; starting values, not estimates). Drawn per episode.
+distribution:
+  facing_min_rad: 0.0          # the range of the Gazebo conditions; outside it the scene
+  facing_max_rad: 1.5708       # was never checked
+  occupied_prob: 0.5           # the person is occupied (extend_from_occupied is always on)
+  extend_prob_idle: 0.9        # the occupied cue's probabilities (handover.yaml person_proxy)
+  extend_prob_occupied: 0.1
+  occupied_error_prob: 0.05    # the measured flag is misread for the whole episode
+  delay_start_min_sec: 0.5     # reaction delay [a, a + b]: a and b uniform in these ranges
+  delay_start_max_sec: 2.0
+  delay_span_min_sec: 0.5
+  delay_span_max_sec: 2.0
+  facing_change_prob: 0.15     # a facing change of U(min, max) rad, signed to stay in the
+  facing_change_min_rad: 0.4   # facing range (clipped to the room left when neither sign fits)
+  facing_change_max_rad: 1.0
+  facing_change_delay_min_sec: 0.5
+  facing_change_delay_max_sec: 3.0
+  scene_shift_m: 0.05          # chair and table together, U(-x, x) each in x and y
+  noise_std_max_m: 0.01        # measurement noise U(0, x); every other fault zero
+
+# The reward (per step: the cost accrued since the last decision, then the terminal term).
+# Results are reported in the locked metrics, never in reward.
+reward:
+  delivered: 1.0               # handover, set_down
+  failed: -1.0                 # timeout, no_route, no_standoff, failed
+  stopped: -2.0                # a hard-limit stop is worse than not delivering
+  outside_70_per_sec: -0.02    # the primary measure: its 2 s threshold costs 0.04
+  waiting_per_sec: -0.02       # the WAIT phase: 0.5 s costs 0.01
+  duration_per_sec: -0.002     # 5 s costs 0.01
+  person_reach_per_m: -0.33    # at a handover: 0.03 m costs 0.01
+  gamma: 0.999
+
+# Seeds of the fixed sets (no training stream uses these generators).
+seeds:
+  test_set_b: 20261127         # random.Random(seed) draws set B once
+  test_set_b_episodes: 1000
+  test_set_b_person_seed: 3000000   # + j: the person's seed of episode j
+  validation: 20261128
+  validation_episodes: 200
+  validation_person_seed: 4000000
+  max_steps: 150               # decisions per episode before truncation

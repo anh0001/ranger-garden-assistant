@@ -416,9 +416,13 @@ def _wait_controllers(env: dict, process: subprocess.Popen, timeout: float) -> b
 
 @functools.lru_cache(maxsize=1)
 def load_recorder():
-    """Load scripts/handover_recorder.py by path (its EpisodeMetrics and write_row)."""
+    """
+    Load scripts/handover_metrics.py by path: the recorder's names, without rclpy.
+
+    Its columns, EpisodeMetrics and write_row (handover_recorder.py re-exports them).
+    """
     spec = importlib.util.spec_from_file_location(
-        "handover_recorder", PKG / "scripts" / "handover_recorder.py")
+        "handover_metrics", PKG / "scripts" / "handover_metrics.py")
     recorder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(recorder)
     return recorder

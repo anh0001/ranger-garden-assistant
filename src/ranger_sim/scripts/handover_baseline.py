@@ -44,7 +44,10 @@ handover_safety's state and scale reason.
 The decisions (standoff, requested speed scale, wait or go, re-choose,
 route) come only from the injected Decisions object (rule_version 1:
 RuleDecisions of scripts/handover_core.py, the default; 2: RuleDecisionsV2
-of scripts/handover_rules_v2.py); a learned policy replaces it. The
+of scripts/handover_rules_v2.py; 3, 4: scripts/handover_rules_v3.py, Stage 1
+comparison baselines); policy_weights (a policy.npz of
+tools/export_handover_policy.py) replaces them with the learned
+PolicyDecisions of scripts/handover_policy.py (Stage 2 runs it in Gazebo). The
 node has no route to the hard limits: it REQUESTS a speed scale
 (/handover_safety/scale_request, 1 / scale_rate s, the decision's scale at
 the measured clearance), sends MPC targets to /handover_safety/target_request
@@ -89,8 +92,10 @@ def _load_sibling(name: str):
 
 reach = _load_sibling("wbmpc_reach_demo")
 pick = reach.pick
-core = _load_sibling("handover_core")
-rules_v2 = _load_sibling("handover_rules_v2")
+# make_rules: versions 1 to 4. Its core is the baseline's, so that the decisions and
+# the node share one set of classes (PersonState, Standoff, RuleDecisions).
+rules_v3 = _load_sibling("handover_rules_v3")
+core = rules_v3.core
 
 Decisions = core.Decisions
 RuleDecisions = core.RuleDecisions
@@ -177,8 +182,8 @@ class HandoverBaseline(reach.WbmpcReachDemo):
     def __init__(self, decisions: Optional[Decisions] = None, **node_kwargs) -> None:
         super().__init__("handover_baseline", **node_kwargs)
         self._declare_settings()
-        rules = RuleDecisions if self.rule_version == 1 else rules_v2.RuleDecisionsV2
-        self.decisions: Decisions = decisions if decisions is not None else rules(self.cfg)
+        self.decisions: Decisions = (decisions if decisions is not None
+                                     else self._default_decisions())
         self.captions: list[str] = []
         self._episode = Episode()
         self._phase: Optional[str] = None
@@ -187,6 +192,7 @@ class HandoverBaseline(reach.WbmpcReachDemo):
         self._hand: core.Point3 = (0.0, 0.0, 0.0)
         self._hand_extended = False
         self._take = False
+        self._occupied = False  # the measured cue (Stage 1); never received: false
         self._tracking_error: Optional[tuple[float, float]] = None  # m, rad
         self._scale_reason: Optional[str] = None
         self._leg_timing: Optional[LegTiming] = None
@@ -205,6 +211,7 @@ class HandoverBaseline(reach.WbmpcReachDemo):
         sub(PoseStamped, f"{MEASURED}/hand_pose", self._on_hand, 10)
         sub(Bool, f"{MEASURED}/hand_extended", self._on_extended, 10)
         sub(Bool, f"{MEASURED}/take", self._on_take, 10)
+        sub(Bool, f"{MEASURED}/occupied", self._on_occupied, 10)
         sub(String, SAFETY_STATE_TOPIC, self._on_safety_state, reach.LATCHED_QOS)
         sub(String, SCALE_REASON_TOPIC, self._on_scale_reason, reach.LATCHED_QOS)
         sub(Float64MultiArray, TRACKING_ERROR_TOPIC, self._on_tracking_error, 10)
@@ -231,6 +238,19 @@ class HandoverBaseline(reach.WbmpcReachDemo):
         self.drive_timeout_sec = positive["drive_timeout"]
         self.rule_version = p("rule_version", 1).value
         core.check_choice("rule_version", self.rule_version, core.RULE_VERSIONS)
+        self.policy_weights = p("policy_weights", "").value
+
+    def _default_decisions(self) -> Decisions:
+        """
+        Return the rules of rule_version, or a learned policy when policy_weights is set.
+
+        The policy (scripts/handover_policy.py, NumPy only) keeps version 2's
+        speed scale and route; a missing or malformed file is a ValueError at start.
+        """
+        if not self.policy_weights:
+            return rules_v3.make_rules(self.rule_version, self.cfg)
+        policy = _load_sibling("handover_policy")
+        return policy.PolicyDecisions(self.cfg, self.policy_weights, away_pose=self._away())
 
     # ---- measured person ---------------------------------------------------------
     def _on_body(self, msg: PoseStamped) -> None:
@@ -249,6 +269,9 @@ class HandoverBaseline(reach.WbmpcReachDemo):
 
     def _on_take(self, msg: Bool) -> None:
         self._take = msg.data
+
+    def _on_occupied(self, msg: Bool) -> None:
+        self._occupied = msg.data
 
     def _on_safety_state(self, msg: String) -> None:
         self._safety_state = msg.data
@@ -327,7 +350,8 @@ class HandoverBaseline(reach.WbmpcReachDemo):
         if self._body is None:
             return None
         x, y, facing, stamp = self._body
-        return core.PersonState(x, y, facing, self._hand, self._hand_extended, self._take, stamp)
+        return core.PersonState(x, y, facing, self._hand, self._hand_extended, self._take, stamp,
+                                self._occupied)
 
     def _request_scale(self) -> None:
         """Publish the decision's speed scale at the measured clearance (executing only)."""

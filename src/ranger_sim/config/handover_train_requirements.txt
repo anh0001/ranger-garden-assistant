@@ -1,0 +1,20 @@
+# Training libraries of the handover policy (Stage 1, docs/sim_handover_policy.md).
+# tools/setup_handover_venv.sh installs them into ~/.venvs/handover-train with the system
+# numpy pinned (a constraints file): never into the ROS Python, never with --user.
+#   stable-baselines3 2.9.2: the last release for Python 3.10, the first line without a hard
+#     pandas dependency; sb3-contrib 2.9.2 (MaskablePPO) needs it
+#   gymnasium 1.3.0: 1.4.0 needs numpy >= 1.22 (the ROS numpy here is 1.21.5)
+#   torch 2.14.1+cpu: 2.15.0 needs Python 3.11; the CPU wheel (training is CPU bound)
+torch==2.14.1+cpu
+stable-baselines3==2.9.2
+sb3-contrib==2.9.2
+gymnasium==1.3.0
+cloudpickle==3.1.1
+farama-notifications==0.0.4
+# The fallback set, if the import check of the set above fails with numpy 1.21.5
+# (setup_handover_venv.sh --fallback installs the lines below without their prefix).
+#fallback torch==2.2.2+cpu
+#fallback stable-baselines3==2.3.2
+#fallback sb3-contrib==2.3.0
+#fallback gymnasium==0.29.1
+#fallback pandas==2.0.3

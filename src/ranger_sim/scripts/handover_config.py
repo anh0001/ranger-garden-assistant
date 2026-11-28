@@ -73,7 +73,7 @@ SHARED_DEFAULTS: dict = {
 PHASES = ("PICK", "AWAY", "TRANSIT", "APPROACH", "OFFER", "PLACE", "WAIT", "RELEASE",
           "RETREAT")
 SCAN_CHECKS = ("off", "observe", "enforce")
-RULE_VERSIONS = (1, 2)
+RULE_VERSIONS = (1, 2, 3, 4)  # 3, 4: handover_rules_v3.py (Stage 1)
 INTEGER_KEYS = frozenset({"max_rechoices"})
 LIST_KEYS = frozenset({"candidate_distances", "candidate_bearings", *RECT_KEYS,
                        *SINGLE_RECT_KEYS})

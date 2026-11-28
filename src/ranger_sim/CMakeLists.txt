@@ -37,11 +37,21 @@ install(PROGRAMS
 # whole_body_mpc_core.py: casadi + numpy, for whole_body_mpc.py.
 # handover_core.py: geometry and rules of the handover baseline; handover_config.py:
 # its shared parameters (loaded by handover_core.py); handover_rules_v2.py: rule version 2;
-# handover_scan.py: handover_safety's scan check.
+# handover_scan.py: handover_safety's scan check; handover_person.py and
+# handover_metrics.py: the pure classes of person_proxy and handover_recorder (Stage 1);
+# handover_episode.py: the kinematic simulator; handover_rules_v3.py: rule versions 3, 4;
+# handover_policy.py: the learned policy's NumPy side (handover_baseline loads it);
+# handover_env.py: its Gymnasium environment, distribution and reward.
 install(FILES
   scripts/handover_config.py
   scripts/handover_core.py
+  scripts/handover_env.py
+  scripts/handover_episode.py
+  scripts/handover_metrics.py
+  scripts/handover_person.py
+  scripts/handover_policy.py
   scripts/handover_rules_v2.py
+  scripts/handover_rules_v3.py
   scripts/handover_scan.py
   scripts/whole_body_mpc_core.py
   DESTINATION lib/${PROJECT_NAME}
@@ -145,6 +155,26 @@ if(BUILD_TESTING)
     ENV ${RANGER_SIM_TEST_ENV})
   ament_add_pytest_test(test_analyze_handover_results test/test_analyze_handover_results.py
     ENV ${RANGER_SIM_TEST_ENV})
+  # Stage 1: the kinematic simulator, its batch, its fit and its fidelity gate
+  # (docs/sim_handover_policy.md); the gate plays 204 episodes (~30 s on 4 processes).
+  ament_add_pytest_test(test_handover_episode test/test_handover_episode.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  ament_add_pytest_test(test_run_handover_sim_batch test/test_run_handover_sim_batch.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  ament_add_pytest_test(test_fit_handover_sim test/test_fit_handover_sim.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  ament_add_pytest_test(test_handover_episode_fidelity test/test_handover_episode_fidelity.py
+    TIMEOUT 600 ENV ${RANGER_SIM_TEST_ENV})
+  ament_add_pytest_test(test_handover_rules_v3 test/test_handover_rules_v3.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  ament_add_pytest_test(test_handover_policy test/test_handover_policy.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  # Skipped without gymnasium (the training environment, not the ROS Python).
+  ament_add_pytest_test(test_handover_env test/test_handover_env.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  # Skipped without sb3_contrib; in the training environment it trains ~3000 steps.
+  ament_add_pytest_test(test_train_handover_policy test/test_train_handover_policy.py
+    TIMEOUT 3600 ENV ${RANGER_SIM_TEST_ENV})
   # Reach check of the standoffs against the MPC: skipped without casadi; ~1 min.
   ament_add_pytest_test(test_handover_reach test/test_handover_reach.py
     TIMEOUT 600 ENV ${RANGER_SIM_TEST_ENV})

@@ -550,7 +550,8 @@ def test_the_row_carries_the_stage_0_5_settings():
 
     assert list(row) == list(recorder.COLUMNS)
     assert recorder.COLUMNS[:26] == recorder.STAGE_0_COLUMNS
-    assert len(recorder.COLUMNS) == 40
+    # Changed by design in Stage 1: 40 columns, then the 8 of STAGE_1_COLUMNS.
+    assert len(recorder.COLUMNS) == 48 and recorder.COLUMNS[40:] == recorder.STAGE_1_COLUMNS
     assert (row["rule_version"], row["repetition"], row["attempt"], row["fault_phase"],
             row["scan_check"], row["failed_step"]) == (2, 1, 1, "APPROACH", "observe", "")
 
@@ -578,7 +579,7 @@ def test_the_node_copies_the_episode_settings(make_node, tmp_path):
             row["scan_check"]) == ("2", "2", "1", "APPROACH", "observe")
 
 
-@pytest.mark.parametrize("name, value", [("rule_version", 3), ("repetition", -1),
+@pytest.mark.parametrize("name, value", [("rule_version", 5), ("repetition", -1),
                                          ("attempt", -1), ("scan_check", "always"),
                                          ("fault_phase", "DONE: handover")])
 def test_bad_episode_settings_fail_at_start(make_node, name, value):
@@ -593,3 +594,71 @@ def test_a_results_file_with_another_header_fails_at_start(make_node, tmp_path):
 
     with pytest.raises(ValueError, match="header"):
         make_node(results_file=str(path))
+
+
+# ---- Stage 1: the occupied cue, the simulator's columns, the offer bearing ------------------
+
+
+def test_the_row_carries_the_stage_1_settings_and_their_defaults():
+    info = recorder.EpisodeInfo(occupied=True, policy="seed0", backend="kinematic",
+                                test_set="B", scene_dx=0.01, scene_dy=-0.02, feasible=True)
+
+    row, default = _metrics().row(info), _metrics().row(recorder.EpisodeInfo())
+
+    keys = ("occupied", "policy", "backend", "test_set", "scene_dx", "scene_dy", "feasible")
+    assert tuple(row[k] for k in keys) == (1, "seed0", "kinematic", "B", 0.01, -0.02, 1)
+    assert tuple(default[k] for k in keys) == (0, "", "gazebo", "", 0.0, 0.0, "")
+    assert default["offer_bearing_deg"] == ""
+
+
+def test_a_bad_backend_fails():
+    with pytest.raises(ValueError, match="backend"):
+        recorder.check_info(recorder.EpisodeInfo(backend="mujoco"))
+
+
+def test_the_offer_bearing_is_the_bases_bearing_at_the_first_wait():
+    metrics = _metrics()
+    metrics.on_person(_person())
+    metrics.on_phase("TRANSIT", 0.0)
+    standoff = core.standoff_pose(_person(), math.radians(-60.0), 0.7, 0.0, CFG)
+    metrics.on_base(standoff, 0.0)
+    metrics.on_phase("WAIT", 1.0)
+    metrics.on_base((PERSON_XY[0], PERSON_XY[1] + 1.2, LEFT_YAW), 0.0)  # 90 deg, later
+    metrics.on_phase("RELEASE", 2.0)
+    metrics.on_phase("WAIT", 3.0)
+    metrics.on_phase("DONE: handover", 4.0)
+
+    assert metrics.row(recorder.EpisodeInfo())["offer_bearing_deg"] == pytest.approx(-60.0)
+
+
+def test_a_40_column_file_of_stage_0_5_is_refused_for_appending(tmp_path):
+    path = tmp_path / "episodes.csv"
+    path.write_text(",".join(recorder.COLUMNS[:40]) + "\n")
+
+    with pytest.raises(ValueError, match="40 columns"):
+        recorder.write_row(path, _metrics().row(recorder.EpisodeInfo()))
+
+
+def test_the_node_copies_the_occupied_flag_and_the_drawn_hand(make_node, tmp_path):
+    path = tmp_path / "episodes.csv"
+    seed = next(s for s in range(100)
+                if not recorder.person_model.draw_extends(_cue_settings(), s))
+    node = make_node(results_file=str(path), occupied=True, extend_from_occupied=True,
+                     hand_extends=True, seed=seed)
+    node._now = lambda: 1.0
+    node._on_phase(String(data="TRANSIT"))
+    node._on_phase(String(data="DONE: set_down"))
+
+    row = list(csv.DictReader(path.open()))[0]
+    assert (row["occupied"], row["hand_extends"], row["backend"]) == ("1", "0", "gazebo")
+
+
+def _cue_settings():
+    """Return an occupied person whose hand extends by the cue's draw (recorder defaults)."""
+    return recorder.person_model.ScriptSettings(
+        x=0.0, y=0.0, start_facing=0.0, facing_yaw=0.0, facing_change=0.0,
+        facing_change_delay=1.0, hand_side=1.0, hand_extends=True, reaction_delay=(0.5, 1.0),
+        turn_distance=1.5, notice_distance=1.5, still_speed=0.02, still_sec=0.5,
+        hand_speed=0.5, hand_rest=(0.25, 0.18, 0.62), hand_extended=(0.4, 0.2, 0.8),
+        take_reach=0.65, shoulder_height=1.0, footprint=CFG.footprint, occupied=True,
+        extend_from_occupied=True)

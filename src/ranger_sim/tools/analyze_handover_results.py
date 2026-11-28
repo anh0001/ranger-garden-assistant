@@ -11,7 +11,8 @@ See docs/sim_handover_baseline.md.
 Each argument is a result directory (its episodes.csv) or a CSV file. Rows
 of Stage 0 files (26 columns) read as rule_version 1, repetition 0, attempt
 0, no fault_phase, scan_check off, the other Stage 0.5 columns empty (left
-out of the statistics). Final rows: the last attempt of each episode (the
+out of the statistics); rows of Stage 0.5 files (40 columns) as Gazebo, idle,
+no policy, no test set, feasibility not recorded. Final rows: the last attempt of each episode (the
 episode id, seed, faults, fault phase, repetition and rule version), a later
 file replacing an earlier one (re-runs); the flake counts use every row.
 
@@ -26,8 +27,9 @@ geometric best (a lower bound: along handover_core.route() from
 nav_away_pose to the best feasible pre-standoff and standoff, at the gate's
 speed x the ramp, turns at its yaw rate x the ramp, no waiting); the fault
 rows with their pass / fail against the stated rule; flakes; and the
-proposed minimum meaningful differences, which are proposals for the user
-to lock, not decisions. Reads files only. Simulation results only.
+minimum meaningful differences the user locked on 2026-11-27 (LOCKED; the
+Stage 0.5 proposals they came from are history in the doc). Reads files
+only. Simulation results only.
 """
 
 import argparse
@@ -39,6 +41,7 @@ import math
 from pathlib import Path
 import statistics
 import sys
+from types import SimpleNamespace
 from typing import NamedTuple, Optional
 
 import yaml
@@ -47,9 +50,6 @@ PKG = Path(__file__).resolve().parents[1]
 RESULTS_NAME = "episodes.csv"
 PERSON_XY = (0.504, -0.858)  # handover_baseline.launch.py person_x, person_y
 HAND_REST_SIDE_M = 0.18  # person_proxy hand_rest: beside the torso axis
-# The governed gate's limits (config/wbmpc.yaml, base_handover_gate) x the ramp.
-GATE_SPEED_MPS = 0.26
-GATE_YAW_RATE_RPS = 0.5
 STOP_REQUIRED_M = 0.2  # a late fault this large must stop the base (the plan's rule)
 SIZE_TOLERANCE_M = 1e-4  # the runner rounds fault vectors to 6 decimals
 MAX_STOP_LATENCY_SEC = 0.5
@@ -57,7 +57,8 @@ DELIVERED = ("handover", "set_down")
 OUTCOMES = ("handover", "set_down", "timeout", "no_standoff", "no_route", "stopped",
             "failed", "aborted", "bringup_failed")
 VIOLATIONS = ("viol_contact_sec", "viol_tcp_contact_sec", "viol_stop_distance_sec")
-# (column, practical floor of its minimum meaningful difference or None, unit).
+# (column, practical floor of its Stage 0.5 proposal or None, unit): the human-metric
+# table's columns. The floors are history (proposal()); LOCKED is what decides.
 METRICS = (
     ("time_outside_35_sec", 2.0, "s"), ("time_outside_70_sec", 2.0, "s"),
     ("outside_35_fraction", 0.05, ""), ("outside_70_fraction", 0.05, ""),
@@ -68,8 +69,35 @@ METRICS = (
     ("waiting_sec", 0.5, "s"), ("duration_sec", 5.0, "s"),
 )
 SUCCESS_STEP = 0.05
-NOT_DECISIONS = ("These are proposals for the user to lock before Stage 1. "
-                 "They are not decisions.")
+# The minimum meaningful differences the user locked on 2026-11-27: the Stage 0.5
+# proposals with three changes (LOCKED_CHANGES). Not recomputed from any data.
+LOCKED_HEADING = "Locked minimum meaningful differences (user, 2026-11-27)"
+PRIMARY_METRIC = "time_outside_70_sec"
+PRIMARY_THRESHOLD_SEC = 2.0
+SUCCESS_MARGIN = 0.10  # non-inferiority margin of the success rate against rule version 2
+HAND_EXTENDS_SCOPE = "hand-extends, delivered (primary)"
+DELIVERED_SCOPE = "delivered"
+# (column, locked minimum meaningful difference, unit, rows, better: -1 lower, +1 higher).
+LOCKED = (
+    (PRIMARY_METRIC, PRIMARY_THRESHOLD_SEC, "s", HAND_EXTENDS_SCOPE, -1),
+    ("time_outside_35_sec", 2.0, "s", DELIVERED_SCOPE, -1),
+    ("time_outside_70_sec", 2.0, "s", DELIVERED_SCOPE, -1),
+    ("outside_70_fraction", 0.05, "", DELIVERED_SCOPE, -1),
+    ("max_closing_near_mps", 0.01, "m/s", DELIVERED_SCOPE, -1),
+    ("max_closing_far_mps", 0.0106, "m/s", DELIVERED_SCOPE, -1),
+    ("min_clearance_m", 0.02, "m", DELIVERED_SCOPE, 1),
+    ("person_reach_m", 0.03, "m", DELIVERED_SCOPE, -1),
+    ("waiting_sec", 0.5, "s", DELIVERED_SCOPE, -1),
+    ("duration_sec", 5.0, "s", DELIVERED_SCOPE, -1),
+)
+LOCKED_CHANGES = (
+    "`outside_35_fraction` is dropped: it is 1 in every delivered episode.",
+    "`max_closing_speed_mps` is dropped: noisy (1 ms steps); the banded closing speeds "
+    "replace it.",
+    f"The primary measure is `{PRIMARY_METRIC}` in the hand-extends conditions, threshold "
+    f"{PRIMARY_THRESHOLD_SEC:g} s; the success rate on feasible conditions is a "
+    f"non-inferiority condition only (at most {SUCCESS_MARGIN:g} below rule version 2).",
+)
 
 
 def _load(name: str, path: Path):
@@ -82,6 +110,9 @@ def _load(name: str, path: Path):
 batch = _load("run_handover_batch", PKG / "tools" / "run_handover_batch.py")
 core = batch.load_recorder().core
 rules_v2 = _load("handover_rules_v2", PKG / "scripts" / "handover_rules_v2.py")
+sim = _load("handover_episode", PKG / "scripts" / "handover_episode.py")
+# The governed gate's limits (config/wbmpc.yaml, base_handover_gate) x the ramp.
+GATE_SPEED_MPS, GATE_YAW_RATE_RPS = sim.GATE_SPEED_MPS, sim.GATE_YAW_RATE_RPS
 
 
 def _yaml_value(section: str, key: str):
@@ -103,9 +134,12 @@ def number(row: dict, key: str) -> Optional[float]:
 
 
 def load_rows(paths: list[Path]) -> list[dict]:
-    """Every row of the given directories / CSV files, with the Stage 0.5 defaults filled in."""
+    """Every row of the given directories / CSV files, with the Stage 0.5 and 1 defaults."""
     stage_0_defaults = {"rule_version": "1", "repetition": "0", "attempt": "0",
-                        "fault_phase": "", "scan_check": "off"}
+                        "fault_phase": "", "scan_check": "off",
+                        # Stage 1 columns of an older file: Gazebo, idle, no policy.
+                        "occupied": "0", "policy": "", "backend": "gazebo", "test_set": "",
+                        "scene_dx": "0.0", "scene_dy": "0.0"}
     rows = []
     for path in map(Path, paths):
         csv_path = path / RESULTS_NAME if path.is_dir() else path
@@ -122,7 +156,8 @@ def load_rows(paths: list[Path]) -> list[dict]:
 
 def _episode_key(row: dict) -> tuple:
     return (row["episode_id"], row["seed"], row["faults"], row["fault_phase"],
-            row["repetition"], row["rule_version"])
+            row["repetition"], row["rule_version"], row["occupied"], row["policy"],
+            row["backend"], row["test_set"])
 
 
 def final_rows(rows: list[dict]) -> list[dict]:
@@ -197,12 +232,12 @@ class Feasibility(NamedTuple):
         return self.handover or self.set_down
 
 
-def _person(condition: Condition) -> core.PersonState:
+def _person(condition: Condition, xy: tuple = PERSON_XY) -> core.PersonState:
     facing = math.radians(condition.facing_deg + condition.facing_change_deg)
     side = 1.0 if condition.hand_side == "left" else -1.0
-    hand = (PERSON_XY[0] - side * HAND_REST_SIDE_M * math.sin(facing),
-            PERSON_XY[1] + side * HAND_REST_SIDE_M * math.cos(facing), 0.63)
-    return core.PersonState(*PERSON_XY, facing, hand, condition.hand_extends, False, 0.0)
+    hand = (xy[0] - side * HAND_REST_SIDE_M * math.sin(facing),
+            xy[1] + side * HAND_REST_SIDE_M * math.cos(facing), 0.63)
+    return core.PersonState(*xy, facing, hand, condition.hand_extends, False, 0.0)
 
 
 def _offer_taken(person: core.PersonState, option: core.Standoff, side: float,
@@ -217,15 +252,17 @@ def _offer_taken(person: core.PersonState, option: core.Standoff, side: float,
 
 
 @functools.lru_cache(maxsize=None)
-def feasibility(condition: Condition, cfg: core.HandoverConfig) -> Feasibility:
+def feasibility(condition: Condition, cfg: core.HandoverConfig,
+                person_xy: tuple = PERSON_XY) -> Feasibility:
     """
     Return whether a handover or a set-down is possible at all for the condition.
 
     Physical, as the plan defines it: a set-down needs a free standoff that
     reaches the table (place_ok). Both rule versions also need it to reach the
     offer pose; for the 34 conditions of the baseline set the two agree.
+    person_xy and cfg: a shifted scene (Stage 1) has the person and the table elsewhere.
     """
-    person = _person(condition)
+    person = _person(condition, person_xy)
     side = 1.0 if condition.hand_side == "left" else -1.0
     options = core.candidates(person, cfg)
     takes = [o for o in options if condition.hand_extends and _offer_taken(person, o, side, cfg)]
@@ -233,33 +270,9 @@ def feasibility(condition: Condition, cfg: core.HandoverConfig) -> Feasibility:
     return Feasibility(bool(takes), bool(places), tuple(takes + places))
 
 
-def _outside(person, pose, dt, cfg, totals):
-    if math.dist(pose[:2], (person.x, person.y)) > batch.load_recorder().VIEW_RADIUS_M:
-        return
-    off = abs(core.bearing(person, pose[:2]))
-    totals[0] += dt if off > cfg.view_comfort else 0.0
-    totals[1] += dt if off > cfg.view_limit else 0.0
-
-
-def _scale_at(pose, person, cfg) -> float:
-    clearance = core.footprint_clearance(pose, cfg.footprint, person, cfg)
-    return core.speed_scale(clearance, cfg.ramp)
-
-
-def _route_times(person, start, legs, cfg) -> tuple[float, float]:
-    """Time outside 35 and 70 deg along the legs, at the gate's speed and yaw rate x the ramp."""
-    totals, here = [0.0, 0.0], start
-    for leg in legs:
-        turn = abs(core.wrap_angle(leg[2] - here[2]))
-        _outside(person, here, turn / (GATE_YAW_RATE_RPS * _scale_at(here, person, cfg)),
-                 cfg, totals)
-        points = core.controller_path(here[:2], leg[:2], leg[2])
-        for a, b in zip(points, points[1:]):
-            pose = (b[0], b[1], leg[2])
-            speed = GATE_SPEED_MPS * _scale_at(pose, person, cfg)
-            _outside(person, pose, math.dist(a, b) / speed, cfg, totals)
-        here = leg
-    return totals[0], totals[1]
+# Time outside 35 and 70 deg along the legs, at the gate's speed and yaw rate x the ramp
+# (Stage 1 moved it into the simulator as route_view_times; geometric_best looks it up here).
+_route_times = sim.route_view_times
 
 
 @functools.lru_cache(maxsize=None)
@@ -470,7 +483,7 @@ def view_table(rows: list[dict], cfg: core.HandoverConfig) -> list[str]:
     """Mean in-view times of delivered episodes by group, next to their geometric best."""
     lines = ["## In-view times and their geometric best", "",
              "Geometric best: a lower bound along the route at the gate's speed x the ramp, "
-             "no waiting (the measured times include the wait at the pre-standoff).", "",
+             "no waiting (the measured times include any wait at the pre-standoff).", "",
              "| version | group | n | outside 35 (s) | best 35 (s) | outside 70 (s) | "
              "best 70 (s) |", "|---|---|---|---|---|---|---|"]
     for version in sorted({r["rule_version"] for r in rows}):
@@ -528,24 +541,36 @@ def flake_table(rows: list[dict]) -> list[str]:
             "runner's summary).", "", *(f"- {line}" for line in lines), ""]
 
 
-def proposal_table(rows: list[dict]) -> list[str]:
-    """Return the proposed minimum meaningful differences (baseline rows, all versions)."""
+def _label(metric: str, unit: str) -> str:
+    return f"{metric} ({unit})" if unit else metric
+
+
+def hand_extends(row: dict) -> bool:
+    """Return whether the row's person extends the hand (its condition)."""
+    return row["hand_extends"] in ("1", "True", "true")
+
+
+def locked_table(rows: list[dict]) -> list[str]:
+    """
+    Return the locked minimum meaningful differences, with the pooled SD of `rows`.
+
+    The thresholds are the user's (LOCKED); the pooled within-condition SD of
+    the delivered rows is shown beside them for context only.
+    """
     delivered = [r for r in rows if r["outcome"] in DELIVERED]
-    lines = ["## Proposed minimum meaningful differences", "", f"**{NOT_DECISIONS}**", "",
-             "| metric | pooled within-condition SD | floor | proposal |", "|---|---|---|---|"]
-    for metric, floor, unit in METRICS:
-        if floor is None:
-            continue
-        s = metric_summary(delivered, metric)
-        pooled = None if s is None else s["pooled"]
-        lines.append(f"| {metric} ({unit}) | {_fmt(pooled)} | {floor:g} | "
-                     f"{proposal(pooled, floor):.3g} |")
-    for version in sorted({r["rule_version"] for r in rows}):
-        mine = [r for r in rows if r["rule_version"] == version]
-        k = sum(r["success"] == "1" for r in mine)
-        if mine:
-            lines.append(f"| success rate, version {version} ({k}/{len(mine)}) | | | "
-                         f"{success_proposal(k, len(mine)):.2f} |")
+    lines = [f"## {LOCKED_HEADING}", "",
+             "Locked by the user before Stage 1: the Stage 0.5 proposals with three changes.",
+             "", *(f"- {change}" for change in LOCKED_CHANGES), "",
+             "| metric | rows | locked minimum meaningful difference | "
+             "pooled within-condition SD (these rows) |", "|---|---|---|---|"]
+    for metric, threshold, unit, scope, _ in LOCKED:
+        mine = ([r for r in delivered if hand_extends(r)] if scope == HAND_EXTENDS_SCOPE
+                else delivered)
+        s = metric_summary(mine, metric)
+        lines.append(f"| {_label(metric, unit)} | {scope} | {threshold:g} | "
+                     f"{_fmt(None if s is None else s['pooled'])} |")
+    lines.append(f"| success rate | feasible | non-inferiority margin {SUCCESS_MARGIN:g} "
+                 "against rule version 2 | |")
     return lines + [""]
 
 
@@ -565,7 +590,7 @@ def render(rows: list[dict], cfg: core.HandoverConfig) -> str:
         lines += fault_table(faults)
     lines += flake_table(rows)
     if baseline:
-        lines += proposal_table(baseline)
+        lines += locked_table(baseline)
     return "\n".join(lines) + "\n"
 
 
@@ -575,6 +600,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("paths", type=Path, nargs="+",
                         help="result directories (their episodes.csv) or CSV files")
     parser.add_argument("--out", type=Path, required=True, help="markdown file to write")
+    parser.add_argument("--stage1", action="store_true",
+                        help="the Stage 1 tables and verdicts of simulator rows "
+                             "(run_handover_sim_batch.py; tools/handover_stage1_tables.py)")
     args = parser.parse_args(argv)
     rows = load_rows([p.expanduser() for p in args.paths])
     if not rows:
@@ -582,7 +610,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
     out = args.out.expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render(rows, core.default_config()))
+    if args.stage1:
+        stage1 = _load("handover_stage1_tables", PKG / "tools" / "handover_stage1_tables.py")
+        # This module's names, passed in: loaded by path, it is not importable by name.
+        text = stage1.render(rows, SimpleNamespace(**globals()), core.default_config())
+    else:
+        text = render(rows, core.default_config())
+    out.write_text(text)
     print(f"{len(rows)} rows -> {out}")
     return 0
 

@@ -79,11 +79,17 @@ ARGUMENTS = (
                         "faults); empty = the faults' trigger_distance"),
     ("repetition", "0", "Repetition of the condition, copied into the results row"),
     ("attempt", "0", "Attempt of the episode (1 = the runner's retry), copied into the row"),
+    # Stage 1 (docs/sim_handover_policy.md).
+    ("occupied", "false", "true: the person's hands are busy (the occupied cue)"),
+    ("extend_from_occupied", "false", "true: whether the hand extends is drawn from the cue "
+                                      "(person_proxy extend_prob_idle / _occupied)"),
+    ("policy_weights", "", "policy.npz of a learned policy (empty: the rules of rule_version)"),
 )
 HAND_SIDES = ("left", "right")
 # (name, default, choices, description); `rule_version:=1 scan_check:=off` is Stage 0.
 CHOICE_ARGUMENTS = (
-    ("rule_version", "1", ["1", "2"], "Rule version of the decisions (handover_rules_v2.py)"),
+    ("rule_version", "1", ["1", "2", "3", "4"],
+     "Rule version of the decisions (handover_rules_v2.py, handover_rules_v3.py)"),
     ("scan_check", "enforce", ["off", "observe", "enforce"],
      "handover_safety's check of /scan against the measured person"),
 )
@@ -163,6 +169,8 @@ def _episode_parameters() -> dict:
         "facing_change": _float("facing_change"),
         "faults": _float_list("faults"),
         "fault_phase": _typed("fault_phase", str),
+        "occupied": _typed("occupied", bool),
+        "extend_from_occupied": _typed("extend_from_occupied", bool),
     }
 
 
@@ -200,6 +208,7 @@ def baseline_node(scene, use_sim_time) -> Node:
             "execute": _typed("execute", bool),
             "use_nav": _typed("use_nav", bool),
             "rule_version": _typed("rule_version", int),
+            "policy_weights": _typed("policy_weights", str),
             "object_name": s(scene, "object_name", str),
             "base_approach_x": s(scene, "base_approach_x", float),
             "gripper_closed": s(scene, "gripper_closed", float),
@@ -230,6 +239,7 @@ def recorder_node(scene, use_sim_time) -> Node:
             "scan_check": _typed("scan_check", str),
             "repetition": _typed("repetition", int),
             "attempt": _typed("attempt", int),
+            "policy_weights": _typed("policy_weights", str),
             "object_name": scenes.from_scene(scene, "object_name", str),
         }],
     )

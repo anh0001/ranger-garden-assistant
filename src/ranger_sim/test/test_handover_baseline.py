@@ -689,5 +689,58 @@ def test_the_place_availability_reaches_the_decisions(recorded, facing, availabl
 def test_the_rule_version_picks_the_decisions(make_node):
     assert type(make_node().decisions).__name__ == "RuleDecisions"
     assert type(make_node(rule_version=2).decisions).__name__ == "RuleDecisionsV2"
-    with pytest.raises(ValueError, match="rule_version"):
-        make_node(rule_version=3)
+    assert type(make_node(rule_version=4).decisions).__name__ == "RuleDecisionsV4"
+    with pytest.raises(ValueError, match="rule_version"):  # changed by design: 1 to 4
+        make_node(rule_version=5)
+
+
+# ---- Stage 1: the occupied cue ----------------------------------------------------------
+
+
+def test_the_measured_person_carries_the_occupied_flag(make_node):
+    from geometry_msgs.msg import PoseStamped
+    from std_msgs.msg import Bool
+
+    node = make_node()
+    body = PoseStamped()
+    body.pose.position.x, body.pose.position.y = PERSON_XY
+    body.pose.orientation.w = 1.0
+    node._on_body(body)
+    assert node.person().occupied is False  # never received: read as false
+
+    node._on_occupied(Bool(data=True))
+
+    assert node.person().occupied is True
+
+
+# ---- Stage 1: a learned policy's weights --------------------------------------------------
+
+
+def _policy_module():
+    spec = importlib.util.spec_from_file_location("handover_policy",
+                                                  PKG / "scripts" / "handover_policy.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_policy_weights_pick_the_learned_decisions(make_node, tmp_path):
+    policy = _policy_module()
+    path = tmp_path / "policy.npz"
+    policy.save_weights(path, policy.random_weights(0), {})
+
+    node = make_node(policy_weights=str(path))
+
+    assert type(make_node().decisions).__name__ == "RuleDecisions"  # empty: the rules
+    assert type(node.decisions).__name__ == "PolicyDecisions"
+    assert node.decisions.observer.robot == pytest.approx((-2.0, 0.0, 3.1416))  # nav_away_pose
+
+
+@pytest.mark.parametrize("content", [None, b"not a numpy file"])
+def test_a_missing_or_malformed_weights_file_fails_at_start(make_node, tmp_path, content):
+    path = tmp_path / "policy.npz"
+    if content is not None:
+        path.write_bytes(content)
+
+    with pytest.raises(ValueError, match="policy weights"):
+        make_node(policy_weights=str(path))

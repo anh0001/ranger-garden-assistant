@@ -36,6 +36,8 @@ DEFAULTS = {
     "facing_change": "0.0", "episode_id": "0", "results_file": "",
     "rule_version": "1", "scan_check": "enforce", "fault_phase": "", "repetition": "0",
     "attempt": "0",
+    # Stage 1 (changed by design): the occupied cue and a learned policy's weights.
+    "occupied": "false", "extend_from_occupied": "false", "policy_weights": "",
 }
 
 
@@ -224,10 +226,25 @@ def test_the_stage_0_5_arguments_reach_their_nodes_typed():
     assert (recorder["repetition"], recorder["attempt"]) == (2, 1)
 
 
-@pytest.mark.parametrize("name, choices", [("rule_version", ["1", "2"]),
+@pytest.mark.parametrize("name, choices", [("rule_version", ["1", "2", "3", "4"]),
                                            ("scan_check", ["off", "observe", "enforce"])])
 def test_the_choice_arguments(name, choices):
     argument = next(e for e in _entities()
                     if isinstance(e, DeclareLaunchArgument) and e.name == name)
 
     assert argument.choices == choices
+
+
+def test_the_stage_1_arguments_reach_their_nodes_typed():
+    entities = _entities()
+    context = _context(**{**_defaults(entities), "occupied": "true",
+                          "extend_from_occupied": "true", "policy_weights": "/tmp/p.npz"})
+
+    person, _ = _evaluated(_node(entities, "person_proxy.py"), context)
+    baseline, _ = _evaluated(_node(entities, "handover_baseline.py"), context)
+    recorder, _ = _evaluated(_node(entities, "handover_recorder.py"), context)
+
+    assert person["occupied"] is True and recorder["occupied"] is True
+    assert person["extend_from_occupied"] is True and recorder["extend_from_occupied"] is True
+    assert baseline["policy_weights"] == "/tmp/p.npz" == recorder["policy_weights"]
+    assert "occupied" not in baseline  # the baseline reads the measured flag only

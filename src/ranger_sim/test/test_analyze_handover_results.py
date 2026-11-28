@@ -183,7 +183,7 @@ def test_fault_verdicts():
 # ---- the report -------------------------------------------------------------------------
 
 
-def test_main_writes_the_tables_and_says_the_proposals_are_not_decisions(tmp_path):
+def test_main_writes_the_tables_with_the_locked_thresholds(tmp_path):
     out = tmp_path / "results"
     for episode in batch.baseline_episodes(0)[:4]:
         _write(out, episode, "handover", duration_sec="90", time_outside_35_sec="10",
@@ -195,8 +195,58 @@ def test_main_writes_the_tables_and_says_the_proposals_are_not_decisions(tmp_pat
 
     text = report.read_text()
     assert "## Outcomes" in text and "## Human metrics" in text and "## Flakes" in text
-    assert analyze.NOT_DECISIONS in text
+    assert analyze.LOCKED_HEADING in text
+    assert "proposals for the user" not in text and "Proposed minimum" not in text
     assert "Wilson" in text
+
+
+# ---- the locked thresholds (user, 2026-11-27) -------------------------------------------
+
+
+def _locked_rows(text):
+    """Return the table rows of the locked section: {(metric, rows): threshold}."""
+    section = text.split(analyze.LOCKED_HEADING, 1)[1]
+    rows = {}
+    for line in section.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if line.startswith("| ") and len(cells) >= 3 and cells[0] not in ("metric",):
+            rows[(cells[0], cells[1])] = cells[2]
+    return rows
+
+
+def test_the_locked_table_has_the_users_values_and_no_proposal():
+    rows = _locked_rows("\n".join(analyze.locked_table([])))
+
+    assert rows == {
+        ("time_outside_70_sec (s)", "hand-extends, delivered (primary)"): "2",
+        ("time_outside_35_sec (s)", "delivered"): "2",
+        ("time_outside_70_sec (s)", "delivered"): "2",
+        ("outside_70_fraction", "delivered"): "0.05",
+        ("max_closing_near_mps (m/s)", "delivered"): "0.01",
+        ("max_closing_far_mps (m/s)", "delivered"): "0.0106",
+        ("min_clearance_m (m)", "delivered"): "0.02",
+        ("person_reach_m (m)", "delivered"): "0.03",
+        ("waiting_sec (s)", "delivered"): "0.5",
+        ("duration_sec (s)", "delivered"): "5",
+        ("success rate", "feasible"): "non-inferiority margin 0.1 against rule version 2",
+    }
+    assert analyze.PRIMARY_METRIC == "time_outside_70_sec"
+    assert analyze.PRIMARY_THRESHOLD_SEC == 2.0 and analyze.SUCCESS_MARGIN == 0.10
+
+
+def test_the_locked_table_states_the_three_changes():
+    text = "\n".join(analyze.locked_table([]))
+
+    for dropped in ("outside_35_fraction", "max_closing_speed_mps"):
+        assert f"`{dropped}` is dropped" in text
+    assert "non-inferiority" in text and "primary measure" in text
+
+
+def test_each_locked_metric_says_which_way_is_better():
+    better = {metric: sign for metric, _, _, _, sign in analyze.LOCKED}
+
+    assert better["min_clearance_m"] == 1  # more clearance is better
+    assert all(sign == -1 for metric, sign in better.items() if metric != "min_clearance_m")
 
 
 def test_main_fails_without_rows(tmp_path):
@@ -259,3 +309,124 @@ def test_a_rounded_0_2_m_fault_still_requires_a_stop():
                                                motion="53.2"))
 
     assert verdict[0] == "fail"
+
+
+# ---- Stage 1 columns -------------------------------------------------------------------
+
+
+def test_a_stage_0_5_file_loads_with_the_stage_1_defaults(tmp_path):
+    path = tmp_path / "episodes.csv"
+    row = batch.episode_row(batch.baseline_episodes(0)[0], "handover")
+    with path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=recorder.COLUMNS[:40])
+        writer.writeheader()
+        writer.writerow({key: row[key] for key in recorder.COLUMNS[:40]})
+
+    (loaded,) = analyze.load_rows([tmp_path])
+
+    assert (loaded["occupied"], loaded["policy"], loaded["backend"], loaded["test_set"],
+            loaded["feasible"], loaded["offer_bearing_deg"]) == ("0", "", "gazebo", "", "", "")
+
+
+def test_the_cue_and_the_policy_keep_their_episodes_apart(tmp_path):
+    episode = batch.baseline_episodes(0)[0]
+    for occupied, policy in ((False, ""), (True, ""), (False, "seed0")):
+        row = {**batch.episode_row(episode, "handover"), "occupied": int(occupied),
+               "policy": policy, "backend": "kinematic", "duration_sec": "90"}
+        recorder.write_row(tmp_path / "episodes.csv", row)
+
+    finals = analyze.final_rows(analyze.load_rows([tmp_path]))
+
+    assert len(finals) == 3
+
+
+# ---- --stage1: the simulator's tables and verdicts -----------------------------------------
+
+
+_stage1_spec = importlib.util.spec_from_file_location(
+    "handover_stage1_tables", PKG / "tools" / "handover_stage1_tables.py")
+stage1 = importlib.util.module_from_spec(_stage1_spec)
+_stage1_spec.loader.exec_module(stage1)
+SEEDS = [f"seed{k}" for k in range(5)]
+
+
+def _sim_rows(path, decider, outside, count=10, reach=0.3, **values):
+    episodes = batch.baseline_episodes(0)
+    for i in range(count):
+        version = int(decider[4:]) if decider.startswith("rule") else 2
+        row = {**batch.episode_row({**episodes[i], "rule_version": version}, "handover"),
+               "backend": "kinematic", "test_set": "A", "feasible": 1, "success": 1,
+               "hand_extends": 1, "occupied": i % 2, "time_outside_70_sec": outside,
+               "time_outside_35_sec": outside, "approach_sec": 60.0, "duration_sec": 100.0,
+               "person_reach_m": reach, "min_clearance_m": 0.3, "waiting_sec": 2.0,
+               "policy": "" if decider.startswith("rule") else decider, **values}
+        recorder.write_row(path / decider / "episodes.csv", row)
+
+
+def _report(tmp_path, policy_outside, **policy_values):
+    _sim_rows(tmp_path, "rule2", 30.0)
+    for k, seed in enumerate(SEEDS):
+        value = policy_outside(k) if callable(policy_outside) else policy_outside
+        _sim_rows(tmp_path, seed, value, **policy_values)
+    rows = analyze.load_rows([tmp_path / d for d in ["rule2", *SEEDS]])
+    return stage1.Stage1(analyze.final_rows(rows), analyze, CFG)
+
+
+def test_the_verdict_is_better_when_all_four_rules_hold(tmp_path):
+    verdict = _report(tmp_path, 25.0).verdict("rule2")
+
+    assert verdict.better
+    assert "meaningfully better than rule version 2" in verdict.sentence
+    assert "in the kinematic simulator" in verdict.sentence.lower()
+
+
+def test_a_paired_difference_of_1_9_s_is_not_meaningfully_better(tmp_path):
+    verdict = _report(tmp_path, 28.1).verdict("rule2")
+
+    assert not verdict.better and "not meaningfully better" in verdict.sentence
+
+
+def test_one_seed_may_miss_but_not_two(tmp_path):
+    one = _report(tmp_path / "one", lambda k: 29.0 if k == 0 else 25.0).verdict("rule2")
+    two = _report(tmp_path / "two", lambda k: 29.0 if k < 2 else 25.0).verdict("rule2")
+
+    assert one.better and not two.better
+
+
+def test_a_worse_locked_metric_is_named_in_the_claim(tmp_path):
+    verdict = _report(tmp_path, 25.0, reach=0.4).verdict("rule2")
+
+    assert verdict.better and "worse in person_reach_m by 0.1" in verdict.sentence
+
+
+def test_a_stopped_policy_episode_fails_the_verdict(tmp_path):
+    report = _report(tmp_path, 25.0)
+    report.by[("A", "seed0")][0]["outcome"] = "stopped"
+
+    assert not report.verdict("rule2").better
+
+
+def test_the_flag_split_counts_as_built(tmp_path):
+    text = "\n".join(_report(tmp_path, 25.0).split_table("A"))
+
+    # Every hand extends: the idle half agrees with the hand, the occupied half does not.
+    assert "| flag agrees with the hand | 5 |" in text and "| flag disagrees | 5 |" in text
+
+
+def test_five_policy_seeds_give_a_mean_a_minimum_and_a_maximum(tmp_path):
+    report = _report(tmp_path, lambda k: 20.0 + k)
+
+    text = "\n".join(report.outcome_table("A") + report.metric_table("A"))
+
+    assert "policy (mean [min, max] over 5 seeds)" in text
+    assert "22 [20, 24]" in text  # time_outside_70_sec over the five seeds
+
+
+def test_main_writes_the_stage1_report(tmp_path):
+    _report(tmp_path, 25.0)
+    out = tmp_path / "stage1.md"
+
+    assert analyze.main([str(tmp_path / d) for d in ["rule2", *SEEDS]]
+                        + ["--stage1", "--out", str(out)]) == 0
+    text = out.read_text()
+    assert "## Verdicts" in text and "Locked minimum meaningful differences" in text

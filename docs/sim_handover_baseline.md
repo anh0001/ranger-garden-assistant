@@ -19,8 +19,10 @@ in `handover_safety` that does not trust the measured person, faults that
 start after the standoff is chosen, a rule version 2 next to version 1, three
 repetitions of every condition for both versions, a turn in place slowed
 like a translation, a guard on the slow base of the pick, and every table and
-the proposed minimum meaningful differences from one script
-(`tools/analyze_handover_results.py`). No learning, no Nav2 work.
+the minimum meaningful differences from one script
+(`tools/analyze_handover_results.py`): proposed here, then locked by the user on
+2026-11-27 ([below](#locked-minimum-meaningful-differences-user-2026-11-27)). No
+learning, no Nav2 work. Stage 1 (`docs/sim_handover_policy.md`) builds on it.
 
 Gazebo Fortress only (`ranger_sim`): nothing here has a real-robot path.
 `handover_safety` is a software interlock in a simulation; it is not a
@@ -312,10 +314,12 @@ reason, prefix failures by `failed_step`, retries that then delivered.
 | `facing_change` | 0.0 | rad added 1 s after the robot stood still nearby |
 | `faults` | 12 zeros | `[bias_x, bias_y, noise_std, dropout_start, dropout_sec, stale_start, stale_sec, latency_sec, jump_at, jump_x, jump_y, trigger_distance]` |
 | `seed`, `episode_id`, `results_file` | 0, 0, empty | copied into the row |
-| `rule_version` | `1` | `2`: rule version 2 (Stage 0.5) |
+| `rule_version` | `1` | `2`: rule version 2 (Stage 0.5); `3`, `4`: Stage 1's comparison rules (`handover_rules_v3.py`, never run in Gazebo yet) |
 | `scan_check` | `enforce` | `observe`: computed and published, never limits; `off`: Stage 0 (`rule_version:=1 scan_check:=off` is the Stage 0 episode, but for the turn-rate clamp) |
 | `fault_phase` | empty | `APPROACH`: the faults arm at that phase of the baseline, not at `trigger_distance` (late faults) |
 | `repetition`, `attempt` | 0, 0 | copied into the row |
+| `occupied`, `extend_from_occupied` | `false`, `false` | Stage 1, the occupied cue (`docs/sim_handover_policy.md`): the person's hands are busy; whether the hand extends is drawn from it |
+| `policy_weights` | empty | Stage 1: a `policy.npz` replaces the rules by the learned `PolicyDecisions` (a missing or bad file fails at start) |
 
 ## Starting values (`config/handover.yaml`)
 
@@ -709,8 +713,13 @@ episodes, 244 rows, a final row for every condition. The tables below are
   pooled SD of 0.028 m/s from 1 ms steps; the two banded closing columns do not.
 - The fraction of the approach spent outside ±35° is 1 in every delivered episode with an
   approach in view: every standoff the rules choose lies outside ±35°, so that metric cannot
-  separate the versions. The measured in-view times include the wait at the pre-standoff,
-  which the geometric best leaves out.
+  separate the versions. **Correction (2026-11-27, Stage 1 planning):** this said the
+  measured in-view times include the wait at the pre-standoff. In the hand conditions they
+  do not: in all 24 version 2 rows at facings 0° and 30° with a hand, the wait at the
+  pre-standoff is 0.00 s, because the hand is already out when the robot arrives (the person
+  saw the robot stand at the route's waypoint, 1.2 m away, while its wheels steered). Their
+  36 to 42 s outside ±70° are the drive around the chair at the ramp's low scale. The 3.0 s
+  wait is in the no-hand rows.
 - The slow base of the pick recurred 4 times in these 244 rows (and once in the stopped
   chunk), all with the same line: `0.229 m left … mean speed 0.008 m/s, last command (0.229,
   0.000, -0.000), handover_safety 'OK', scale reason ''` — the scale passed, the base stopped
@@ -813,7 +822,7 @@ Delivered episodes (handover, set_down); pooled SD: within condition, over condi
 
 #### In-view times and their geometric best
 
-Geometric best: a lower bound along the route at the gate's speed x the ramp, no waiting (the measured times include the wait at the pre-standoff).
+Geometric best: a lower bound along the route at the gate's speed x the ramp, no waiting (the measured times include any wait at the pre-standoff; see the correction above: in the hand rows there is none).
 
 | version | group | n | outside 35 (s) | best 35 (s) | outside 70 (s) | best 70 (s) |
 |---|---|---|---|---|---|---|
@@ -842,9 +851,11 @@ Every row, retries included (single bringup retries: the runner's summary).
 - aborted before TRANSIT: none
 - retries that then delivered: 20
 
-#### Proposed minimum meaningful differences
+#### Proposed (Stage 0.5)
 
-**These are proposals for the user to lock before Stage 1. They are not decisions.**
+History: the proposals as the script printed them before Stage 1. The user locked the
+thresholds on 2026-11-27 with three changes (next section); the script now prints the
+locked table.
 
 | metric | pooled within-condition SD | floor | proposal |
 |---|---|---|---|
@@ -861,6 +872,34 @@ Every row, retries included (single bringup retries: the runner's summary).
 | duration_sec (s) | 1.76 | 5 | 5 |
 | success rate, version 1 (52/102) | | | 0.10 |
 | success rate, version 2 (75/102) | | | 0.10 |
+
+#### Locked minimum meaningful differences (user, 2026-11-27)
+
+Locked: Stage 1 and later stages use these and do not reopen them. The proposals above with
+three changes:
+
+- `outside_35_fraction` is dropped: it is 1 in every delivered episode.
+- `max_closing_speed_mps` is dropped: noisy (1 ms steps); the banded closing speeds
+  replace it. Both stay in the human-metric table.
+- The **primary measure** is `time_outside_70_sec` in the hand-extends conditions, with a
+  threshold of 2 s; the success rate on feasible conditions is a **non-inferiority
+  condition only**: a learned policy may not be more than 0.10 below rule version 2.
+
+| Metric | Rows | Locked minimum meaningful difference |
+|---|---|---|
+| `time_outside_70_sec` (primary) | hand-extends, delivered | 2 s |
+| `time_outside_35_sec`, `time_outside_70_sec` | delivered | 2 s |
+| `outside_70_fraction` | delivered | 0.05 |
+| `max_closing_near_mps` / `max_closing_far_mps` | delivered | 0.01 / 0.0106 m/s |
+| `min_clearance_m` | delivered | 0.02 m |
+| `person_reach_m` | delivered | 0.03 m |
+| `waiting_sec` | delivered | 0.5 s |
+| `duration_sec` | delivered | 5 s |
+| success rate | feasible | non-inferiority margin 0.10 against rule version 2 |
+
+`tools/analyze_handover_results.py` prints this table (`LOCKED`, `PRIMARY_METRIC`,
+`PRIMARY_THRESHOLD_SEC`, `SUCCESS_MARGIN`) with the pooled within-condition SD of the rows
+it reads beside each value, for context only.
 
 ## Known limitations
 
@@ -926,18 +965,28 @@ Every row, retries included (single bringup retries: the runner's summary).
 
 ## Key files
 
+Stage 1 (the kinematic simulator, the fidelity gate, rule versions 3 and 4, the learned
+policy): [`docs/sim_handover_policy.md`](sim_handover_policy.md). The launch takes three more
+arguments since then: `occupied` and `extend_from_occupied` (the person's occupied cue, both
+`false` by default: the Stage 0.5 person), and `policy_weights` (a `policy.npz`; empty by
+default: the rules of `rule_version`, which now takes 1 to 4).
+
 | File | What |
 |---|---|
 | `src/ranger_sim/scripts/handover_core.py` | geometry, candidates, poses, ramp, routes, `Decisions` / `RuleDecisions` (rule version 1) |
 | `src/ranger_sim/scripts/handover_config.py` | the shared parameters and their checks (re-exported by `handover_core`) |
 | `src/ranger_sim/scripts/handover_rules_v2.py` | `RuleDecisionsV2` (Stage 0.5) |
 | `src/ranger_sim/scripts/handover_scan.py` | the scan check: classes, expectation, `ScanCheck` (Stage 0.5) |
-| `src/ranger_sim/scripts/person_proxy.py` | `PersonScript`, `FaultInjector`, the person node |
+| `src/ranger_sim/scripts/person_proxy.py` | the person node (`PersonScript`, `FaultInjector` live in `handover_person.py` since Stage 1 and are re-exported) |
+| `src/ranger_sim/scripts/handover_person.py` | `PersonScript`, `FaultInjector`, the occupied cue (Stage 1; no rclpy) |
 | `src/ranger_sim/scripts/handover_safety.py` | `SafetyRules`, the hard limits node |
 | `src/ranger_sim/scripts/handover_baseline.py` | the rule baseline (a `WbmpcReachDemo`) |
-| `src/ranger_sim/scripts/handover_recorder.py` | `EpisodeMetrics`, the CSV row |
+| `src/ranger_sim/scripts/handover_recorder.py` | the recorder node (`EpisodeMetrics` and the columns live in `handover_metrics.py` since Stage 1) |
+| `src/ranger_sim/scripts/handover_metrics.py` | `EpisodeMetrics`, the 48 columns, `write_row` (Stage 1; no rclpy) |
+| `src/ranger_sim/scripts/handover_rules_v3.py` | rule versions 3 and 4, `make_rules` (Stage 1) |
+| `src/ranger_sim/scripts/handover_policy.py` | the learned policy's NumPy side (`policy_weights`, Stage 1) |
 | `src/ranger_sim/launch/handover_baseline.launch.py`, `handover_common.py` | the launch |
 | `src/ranger_sim/config/handover.yaml` | every threshold with its source |
 | `src/ranger_sim/tools/run_handover_batch.py` | the episode sets, repetitions, retry, resume |
-| `src/ranger_sim/tools/analyze_handover_results.py` | every table, the feasibility, the fault verdicts, the proposals (Stage 0.5) |
+| `src/ranger_sim/tools/analyze_handover_results.py` | every table, the feasibility, the fault verdicts, the locked thresholds; `--stage1` (Stage 1) |
 | `src/ranger_sim/test/test_handover_*.py`, `test_person_proxy.py`, `test_run_handover_batch.py`, `test_analyze_handover_results.py` | tests (`test_handover_sim.py`: Gazebo, GPU) |

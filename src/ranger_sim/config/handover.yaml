@@ -120,6 +120,14 @@ person_proxy:
     # s over which a late bias (launch argument fault_phase set) grows from 0: 0.3 m then
     # moves at most 0.06 m per 20 Hz sample, under max_body_jump. Engineering.
     bias_ramp_sec: 0.25
+    # ---- the occupied cue (Stage 1, docs/sim_handover_policy.md; launch arguments occupied,
+    # extend_from_occupied). Starting values, not estimates: [7] found that all seated
+    # participants preferred a table placement when busy (and 77 % when idle); nothing says
+    # how often an idle person reaches. handover_recorder draws the row's hand with
+    # handover_person.py's defaults of these two (test_person_proxy checks they agree).
+    extend_prob_idle: 0.9        # with extend_from_occupied: P(the hand extends | idle)
+    extend_prob_occupied: 0.1    # P(the hand extends | occupied)
+    occupied_error_prob: 0.0     # P(the measured flag is misread for the whole episode)
     world_name: "small_house"
 
 handover_safety:

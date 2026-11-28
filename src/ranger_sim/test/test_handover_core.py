@@ -522,6 +522,30 @@ def test_without_a_free_route_the_leg_is_direct():
     assert legs == ((1.2, -2.07, 2.09),)
 
 
+@pytest.mark.parametrize("start, goal", [
+    ((-2.0, 0.0, math.pi), (-1.0, 0.5, math.pi)),  # free: driven directly
+    ((0.535, 0.0, 0.0), (-2.0, 0.0, math.pi)),  # the pick slot: via a waypoint
+    ((-2.0, 0.0, math.pi), (1.2, -2.07, 2.09)),  # around the chair
+])
+def test_direct_free_says_whether_route_drives_directly(start, goal):
+    person = _person()
+
+    direct = core.direct_free(start, goal, person, CFG)
+
+    assert direct == (core.route(start, goal, person, CFG) == (goal,))
+
+
+def test_direct_free_uses_the_margin_of_route():
+    # The start itself is closer to the person than route_margin: route() then keeps
+    # that clearance, not route_margin, and so does direct_free().
+    person = _person()
+    start = core.standoff_pose(person, math.radians(-60.0), 0.6, 0.0, CFG)
+    goal = core.pre_standoff_pose(person, start, CFG)
+
+    assert core.footprint_clearance(start, CFG.footprint, person, CFG) < CFG.route_margin
+    assert core.direct_free(start, goal, person, CFG)
+
+
 # ---- process ------------------------------------------------------------------------------
 
 
@@ -549,3 +573,39 @@ def test_run_until_signal_stops_when_not_ok():
     core.run_until_signal(lambda: spins.append(1), lambda: len(spins) < 2)
 
     assert len(spins) == 2
+
+
+# ---- Stage 1: the route search's exact shortcuts ------------------------------------------
+
+
+def _pose_free_exhaustive(pose, person, cfg, margin):
+    """_pose_free as Stage 0.5 wrote it: every rectangle by the polygon test."""
+    if core.footprint_clearance(pose, cfg.footprint, person, cfg) < margin:
+        return False
+    corners = core.footprint_corners(pose, cfg.footprint)
+    if any(core.rect_gap(corners, rect) < cfg.static_margin for rect in cfg.base_obstacles):
+        return False
+    return not any(core.rect_gap(corners, rect) <= 0.0 for rect in cfg.base_keepouts)
+
+
+def test_the_box_prefilter_never_changes_whether_a_pose_is_free():
+    rng = np.random.default_rng(7)
+    rects = [*CFG.base_obstacles, *CFG.base_keepouts]
+    poses = []
+    for _ in range(4000):  # around every rectangle, inside and just outside it
+        x_min, y_min, x_max, y_max = rects[rng.integers(len(rects))]
+        poses.append((rng.uniform(x_min - 0.9, x_max + 0.9), rng.uniform(y_min - 0.9, y_max + 0.9),
+                      rng.uniform(-math.pi, math.pi)))
+    person = _person(30.0)
+
+    for pose in poses:
+        for margin in (0.0, 0.05, 0.35):
+            assert core._pose_free(pose, person, CFG, margin) == _pose_free_exhaustive(
+                pose, person, CFG, margin), (pose, margin)
+
+
+def test_the_controller_path_is_cached_and_takes_lists():
+    first = core.controller_path((0.0, 0.0), (1.0, 0.5), 0.3)
+
+    assert core.controller_path([0.0, 0.0], [1.0, 0.5], 0.3) == first
+    assert core.controller_path((0.0, 0.0), (1.0, 0.5), 0.3) is first  # the same object
