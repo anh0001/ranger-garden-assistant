@@ -1,0 +1,5 @@
+episode_id,rule_version,repetition,seed,facing_deg,hand_side,time_outside_70_sec,replayed_time_outside_70_sec,delivery_outside_70_sec,delivery_window_sec
+4,1,0,4,0.0,right,35.952,35.96,40.12,53.9767
+12,1,0,12,30.0,right,40.7,40.6818,50.6115,50.6115
+20,1,0,20,60.0,right,0.0,0.0,1.48,25.2033
+28,1,0,28,90.0,right,0.0,0.0,0.0,30.1313

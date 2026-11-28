@@ -15,8 +15,9 @@ n_steps 256 per environment, batch 256, 10 epochs, learning rate 3e-4, gamma
 --envs environments (default 8) in a SubprocVecEnv (fork), each sampling the
 training distribution from numpy.random.default_rng([seed, index]);
 torch.set_num_threads(1). --resume <model.zip> continues a run to --timesteps
-(the plan's one extension: 600000 when the validation primary measure still
-fell by more than 2 s between 250000 and 300000 steps).
+(the plan's one extension: Stage 1b continues every seed to 600000 when
+delivery_primary_mean_sec fell by more than 2 s between 250000 and 300000
+steps in any seed).
 
 Writes into --out: run.json at start (the command, the seed, the library and
 Python versions, the git commit and whether the tree was dirty, the SHA-256
@@ -56,7 +57,8 @@ DEFAULT_ENVS = 8
 EVAL_EVERY = 50000
 CONFIGS = ("config/handover.yaml", "config/handover_sim.yaml")
 VALIDATION_COLUMNS = ("timesteps", "episodes", "delivered", "success_rate", "primary_mean_sec",
-                      "outside_70_mean_sec", "duration_mean_sec", "return_mean", "stopped")
+                      "outside_70_mean_sec", "duration_mean_sec", "return_mean", "stopped",
+                      "delivery_primary_mean_sec")  # Stage 1b: the extension rule reads it
 LIBRARIES = ("torch", "stable_baselines3", "sb3_contrib", "gymnasium", "numpy", "cloudpickle")
 
 
@@ -98,6 +100,7 @@ def run_info(argv: list[str], args: argparse.Namespace) -> dict:
         "command": [sys.executable, *argv], "seed": args.seed, "timesteps": args.timesteps,
         "envs": args.envs, "eval_every": args.eval_every, "resume": str(args.resume or ""),
         "hyperparameters": HYPERPARAMETERS, "net_arch": NET_ARCH, "activation": "tanh",
+        "observation_version": policy.OBSERVATION_VERSION,
         "versions": library_versions(), "commit": _git("rev-parse", "HEAD"),
         "dirty": bool(_git("status", "--porcelain", "--", "src/ranger_sim")),
         "config_sha256": {name: hashlib.sha256((PKG / name).read_bytes()).hexdigest()
@@ -124,11 +127,17 @@ def policy_arrays(model) -> dict:
 
 
 def save_policy(model, path: Path, info: dict) -> None:
-    """Write the model's policy.npz with the run's record."""
+    """
+    Write the model's policy.npz with the run's record.
+
+    The observation version is the run's (run.json); a run without one is
+    Stage 1's (version 1), so re-exporting a Stage 1 model keeps its features.
+    """
     meta = {key: info.get(key) for key in ("seed", "commit", "dirty", "versions",
                                            "config_sha256")}
     meta["timesteps"] = int(model.num_timesteps)
-    policy.save_weights(path, policy_arrays(model), meta)
+    policy.save_weights(path, policy_arrays(model), meta,
+                        observation_version=int(info.get("observation_version", 1)))
 
 
 # ---- validation ------------------------------------------------------------------------------
@@ -156,6 +165,7 @@ def validation_summary(rows: list[dict], timesteps: int) -> dict:
         "duration_mean_sec": _mean([_number(r, "duration_sec") for r in delivered]),
         "return_mean": _mean([envs.episode_return(r) for r in rows]),
         "stopped": sum(r["outcome"] == "stopped" for r in rows),
+        "delivery_primary_mean_sec": _mean([_number(r, envs.VIEW_COST_COLUMN) for r in hand]),
     }
 
 

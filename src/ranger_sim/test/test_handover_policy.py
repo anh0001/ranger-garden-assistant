@@ -209,3 +209,87 @@ def test_the_policy_imports_with_numpy_alone():
             "bad = {'rclpy', 'torch', 'gymnasium', 'stable_baselines3'} & set(sys.modules); "
             "assert not bad, bad")
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+# ---- Stage 1b: the observation version -----------------------------------------------------
+
+
+def _set_b_choices(count=20):
+    """Return the measured person and the options of the first choice of set B episodes."""
+    envs = _load("handover_env", PKG / "scripts" / "handover_env.py")
+    sim = policy.sim
+    choices = []
+    for spec in envs.test_set_b()[:count]:
+        episode = sim.KinematicEpisode(spec, CFG, rules_v2.RuleDecisionsV2)
+        point = next(episode.steps())
+        choices.append((episode.cfg, point.person, point.options))
+    return choices
+
+
+def test_a_file_without_an_observation_version_observes_like_stage_1():
+    weights = policy.random_weights(0)  # Stage 1's files have no observation_version
+    sim = policy.sim
+
+    decisions = policy.PolicyDecisions(CFG, weights)
+
+    assert decisions.observer.observation_version == 1
+    column = policy.SLOT_FEATURES.index("path_outside_70")
+    for cfg, person, options in _set_b_choices():
+        obs, _ = policy.PolicyObserver(cfg, observation_version=1).choose(person, options, False)
+        block = obs[len(policy.GLOBAL_FEATURES):].reshape(policy.N_SLOTS, -1)
+        for option in options:
+            _, outside_70 = sim.route_view_times(person, sim.NAV_AWAY_POSE,
+                                                 (option.pre_pose, option.pose), cfg)
+            expected = min(outside_70 / policy.VIEW_TIME_SCALE_SEC, policy.FEATURE_CLIP)
+            got = block[policy.slot_of(option, cfg), column]
+            assert got == pytest.approx(expected, abs=1e-6)
+
+
+def test_version_2_differs_only_in_the_path_outside_70_feature():
+    column = policy.SLOT_FEATURES.index("path_outside_70")
+    sim, changed = policy.sim, 0
+    for cfg, person, options in _set_b_choices():
+        old, _ = policy.PolicyObserver(cfg, observation_version=1).choose(person, options, False)
+        new, _ = policy.PolicyObserver(cfg, observation_version=2).choose(person, options, False)
+        n = len(policy.GLOBAL_FEATURES)
+        old_block = old[n:].reshape(policy.N_SLOTS, -1)
+        new_block = new[n:].reshape(policy.N_SLOTS, -1)
+
+        assert np.array_equal(old[:n], new[:n])
+        others = [i for i in range(len(policy.SLOT_FEATURES)) if i != column]
+        assert np.array_equal(old_block[:, others], new_block[:, others])
+        for option in options:
+            delivery = sim.route_delivery_time(person, sim.NAV_AWAY_POSE,
+                                               (option.pre_pose, option.pose), cfg)
+            assert new_block[policy.slot_of(option, cfg), column] == pytest.approx(
+                min(delivery / policy.VIEW_TIME_SCALE_SEC, policy.FEATURE_CLIP), abs=1e-6)
+        changed += int(not np.array_equal(old_block, new_block))
+    assert changed > 0
+
+
+def test_the_observation_version_round_trips_and_a_bad_one_is_refused(tmp_path):
+    path = tmp_path / "policy.npz"
+    policy.save_weights(path, policy.random_weights(3), {}, observation_version=2)
+
+    loaded = policy.load_weights(path)
+
+    assert int(loaded["observation_version"]) == 2 == policy.OBSERVATION_VERSION
+    assert policy.PolicyDecisions(CFG, loaded).observer.observation_version == 2
+    policy.save_weights(tmp_path / "v1.npz", policy.random_weights(3), {}, observation_version=1)
+    assert policy.PolicyDecisions(CFG, tmp_path / "v1.npz").observer.observation_version == 1
+    np.savez(tmp_path / "bad.npz", **{**loaded, "observation_version": np.array(7)})
+    with pytest.raises(ValueError, match="observation_version"):
+        policy.load_weights(tmp_path / "bad.npz")
+    with pytest.raises(ValueError, match="observation_version"):
+        policy.PolicyObserver(CFG, observation_version=3)
+
+
+def test_a_loaded_file_can_be_saved_again(tmp_path):
+    policy.save_weights(tmp_path / "a.npz", policy.random_weights(2), {}, observation_version=1)
+    loaded = policy.load_weights(tmp_path / "a.npz")
+
+    policy.save_weights(tmp_path / "b.npz", loaded, {}, observation_version=1)
+
+    again = policy.load_weights(tmp_path / "b.npz")
+    assert int(again["action_dim"]) == policy.ACTION_DIM
+    assert np.array_equal(again["action_w"], loaded["action_w"])

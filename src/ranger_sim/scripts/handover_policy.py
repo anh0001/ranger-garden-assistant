@@ -19,6 +19,11 @@ version 2 (PolicyDecisions inherits request_scale and plan_route).
       pre-standoff of the last choice; at a waiting point the slot block is
       the one of the last choice. The per-slot route features come from the
       direct path (exact when direct_free is 1, a lower bound otherwise).
+      path_outside_70 is versioned (OBSERVATION_VERSION, Stage 1b): version 1
+      (Stage 1) is route_view_times' outside 70 deg, version 2 is
+      route_delivery_time (the delivery measure's twin, counted from 2 m);
+      the size stays 399. policy.npz carries observation_version; a file
+      without it is version 1.
   Decisions at the pre-standoff: at waited_sec 0, then on every
       WAIT_DECISION_SEC step of waited_sec and at every edge of
       hand_extended; between them the last answer is repeated (WaitClock),
@@ -84,6 +89,8 @@ VIEW_TIME_SCALE_SEC = 40.0
 CLEARANCE_SCALE_M = 0.5
 DISTANCE_CENTRE_M, DISTANCE_SCALE_M = 0.7, 0.2
 HIDDEN_DEFAULT = (64, 64)
+OBSERVATION_VERSIONS = (1, 2)  # 1: Stage 1's path_outside_70; 2: Stage 1b's (delivery)
+OBSERVATION_VERSION = 2
 _GLOBAL = {name: i for i, name in enumerate(GLOBAL_FEATURES)}
 _SLOT = {name: i for i, name in enumerate(SLOT_FEATURES)}
 
@@ -155,8 +162,20 @@ def _robot_features(person: core.PersonState, robot: core.Pose2D) -> tuple[float
     return math.sin(angle), math.cos(angle), distance / ROBOT_DISTANCE_SCALE_M
 
 
-def _slot_row(person, option, fitted, robot, cfg) -> list[float]:
-    _, outside_70 = sim.route_view_times(person, robot, (option.pre_pose, option.pose), cfg)
+def _check_version(version) -> int:
+    if isinstance(version, bool) or int(version) != version \
+            or int(version) not in OBSERVATION_VERSIONS:
+        raise ValueError(f"observation_version must be one of {OBSERVATION_VERSIONS}, "
+                         f"got {version!r}")
+    return int(version)
+
+
+def _slot_row(person, option, fitted, robot, cfg, version: int) -> list[float]:
+    legs = (option.pre_pose, option.pose)
+    if version >= 2:
+        outside_70 = sim.route_delivery_time(person, robot, legs, cfg)
+    else:
+        _, outside_70 = sim.route_view_times(person, robot, legs, cfg)
     reach = fitted.person_reach / cfg.offer_person_reach if fitted is not None else 0.0
     return [1.0, option.bearing / (math.pi / 2),
             (option.distance - DISTANCE_CENTRE_M) / DISTANCE_SCALE_M,
@@ -170,9 +189,11 @@ def _slot_row(person, option, fitted, robot, cfg) -> list[float]:
 class PolicyObserver:
     """Build the policy's observations and masks from what the decisions are told."""
 
-    def __init__(self, cfg: core.HandoverConfig, away_pose: core.Pose2D = sim.NAV_AWAY_POSE):
+    def __init__(self, cfg: core.HandoverConfig, away_pose: core.Pose2D = sim.NAV_AWAY_POSE,
+                 observation_version: int = OBSERVATION_VERSION):
         _check_grid(cfg)
         self.cfg = cfg
+        self.observation_version = _check_version(observation_version)
         self.robot: core.Pose2D = tuple(away_pose)
         self.choices = 0  # choices made so far: the re-choices at the next one
         self.clock = WaitClock()
@@ -189,7 +210,8 @@ class PolicyObserver:
         for option in options:
             slot = slot_of(option, cfg)
             fitted = rules_v2.fit_offer(person, option, cfg)
-            block[slot] = _slot_row(person, option, fitted, self.robot, cfg)
+            block[slot] = _slot_row(person, option, fitted, self.robot, cfg,
+                                    self.observation_version)
             if need_place:
                 if option.offer_ok and option.place_ok:
                     mask[slot], standoffs[slot] = True, option
@@ -293,10 +315,15 @@ def random_weights(seed: int, hidden: tuple[int, ...] = HIDDEN_DEFAULT) -> Weigh
 
 
 def save_weights(path: Union[str, Path], weights: Weights, meta: dict,
-                 cfg: Optional[core.HandoverConfig] = None) -> None:
-    """Write policy.npz: the layers, the dimensions, the slot grid and `meta` (JSON)."""
+                 cfg: Optional[core.HandoverConfig] = None,
+                 observation_version: int = OBSERVATION_VERSION) -> None:
+    """Write policy.npz: the layers, the dimensions, the slot grid, the version, `meta`."""
     cfg = cfg or core.default_config()
-    np.savez(path, **{k: np.asarray(v, dtype=np.float32) for k, v in weights.items()},
+    # The layers only: a loaded file's other arrays (dimensions, version) are written anew.
+    layers = {k: np.asarray(v, dtype=np.float32) for k, v in weights.items()
+              if k.startswith(("hidden_w_", "hidden_b_")) or k in ("action_w", "action_b")}
+    np.savez(path, **layers,
+             observation_version=np.array(_check_version(observation_version)),
              obs_dim=np.array(OBS_DIM), action_dim=np.array(ACTION_DIM),
              bearings=np.array(cfg.candidate_bearings),
              distances=np.array(cfg.candidate_distances),
@@ -319,6 +346,11 @@ def load_weights(path: Union[str, Path]) -> Weights:
         if key not in weights or int(weights[key]) != expected:
             raise ValueError(f"policy weights {path}: {key} must be {expected}, "
                              f"got {weights.get(key)}")
+    if "observation_version" in weights:
+        try:
+            _check_version(int(weights["observation_version"]))
+        except ValueError as error:
+            raise ValueError(f"policy weights {path}: {error}") from error
     layers = _hidden_count(weights)
     if not layers or "action_w" not in weights or "action_b" not in weights:
         raise ValueError(f"policy weights {path}: missing layers")
@@ -348,7 +380,9 @@ class PolicyDecisions(rules_v2.RuleDecisionsV2):
         super().__init__(cfg)
         self.weights = weights if isinstance(weights, dict) else load_weights(weights)
         _check_slots(self.weights, cfg)
-        self.observer = PolicyObserver(cfg, away_pose)
+        # Stage 1's files have no observation_version: they observe as Stage 1 did.
+        version = int(self.weights.get("observation_version", 1))
+        self.observer = PolicyObserver(cfg, away_pose, version)
         self._facing_now, self._rechoices = 0.0, 0
         self._last = core.WAIT
 

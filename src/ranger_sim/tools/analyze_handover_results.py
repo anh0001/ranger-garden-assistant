@@ -25,11 +25,14 @@ free standoff reaches the table); each human metric over delivered episodes
 (mean, SD, pooled within-condition SD); in-view times next to their
 geometric best (a lower bound: along handover_core.route() from
 nav_away_pose to the best feasible pre-standoff and standoff, at the gate's
-speed x the ramp, turns at its yaw rate x the ramp, no waiting); the fault
+speed x the ramp, turns at its yaw rate x the ramp, no waiting; Stage 1b's
+delivery measure beside its own, counted from DELIVERY_RADIUS_M); the fault
 rows with their pass / fail against the stated rule; flakes; and the
 minimum meaningful differences the user locked on 2026-11-27 (LOCKED; the
-Stage 0.5 proposals they came from are history in the doc). Reads files
-only. Simulation results only.
+Stage 0.5 proposals they came from are history in the doc) and their Stage
+1b changes of 2026-11-28 (LOCKED_1B: the primary measure becomes
+delivery_outside_70_sec, the old primary stays second; --stage1b). Reads
+files only. Simulation results only.
 """
 
 import argparse
@@ -97,6 +100,23 @@ LOCKED_CHANGES = (
     f"The primary measure is `{PRIMARY_METRIC}` in the hand-extends conditions, threshold "
     f"{PRIMARY_THRESHOLD_SEC:g} s; the success rate on feasible conditions is a "
     f"non-inferiority condition only (at most {SUCCESS_MARGIN:g} below rule version 2).",
+)
+# Stage 1b (user, 2026-11-28): the primary measure over the whole delivery; Stage 1's
+# primary stays as the second row. Not recomputed from any data.
+LOCKED_1B_HEADING = ("Locked minimum meaningful differences (user, 2026-11-27; Stage 1b "
+                     "changes 2026-11-28)")
+PRIMARY_1B_METRIC = "delivery_outside_70_sec"
+OFFER_SHARE_THRESHOLD = 0.05  # share of deliveries from outside +-70 deg (rule 4, listed)
+LOCKED_1B = ((PRIMARY_1B_METRIC, PRIMARY_THRESHOLD_SEC, "s", HAND_EXTENDS_SCOPE, -1),) + LOCKED
+LOCKED_1B_CHANGES = (
+    f"The primary measure is `{PRIMARY_1B_METRIC}`: outside +-70 deg of the person's facing "
+    "over the whole delivery, from the first base pose within 2.0 m of the torso axis to the "
+    f"release, standing still included; threshold {PRIMARY_THRESHOLD_SEC:g} s. "
+    f"`{PRIMARY_METRIC}` stays as a secondary metric.",
+    "Test set A uses the occupied flag that agrees with the hand; the episodes where it "
+    "disagrees (A_stress) are reported, not part of the verdict.",
+    "The stop rule is relative: a policy may not have more `stopped` episodes than rule "
+    "version 2 on the same set.",
 )
 
 
@@ -273,6 +293,7 @@ def feasibility(condition: Condition, cfg: core.HandoverConfig,
 # Time outside 35 and 70 deg along the legs, at the gate's speed and yaw rate x the ramp
 # (Stage 1 moved it into the simulator as route_view_times; geometric_best looks it up here).
 _route_times = sim.route_view_times
+_route_delivery = sim.route_delivery_time  # Stage 1b: counted from DELIVERY_RADIUS_M
 
 
 @functools.lru_cache(maxsize=None)
@@ -286,6 +307,24 @@ def geometric_best(condition: Condition, cfg: core.HandoverConfig) -> Optional[t
                           core.route(NAV_AWAY_POSE, option.pre_pose, person, cfg)
                           + (option.pose,), cfg) for option in standoffs]
     return min(t[0] for t in times), min(t[1] for t in times)
+
+
+@functools.lru_cache(maxsize=None)
+def geometric_best_delivery(condition: Condition, cfg: core.HandoverConfig) -> Optional[float]:
+    """
+    Return the smallest delivery measure along the routes to the feasible standoffs; or None.
+
+    Stage 1b's twin of geometric_best: the same routes (nav_away_pose, the
+    pre-standoff, the standoff), counted from the first sample within
+    DELIVERY_RADIUS_M of the torso axis; no waiting, no MPC reach.
+    """
+    standoffs = feasibility(condition, cfg).standoffs
+    if not standoffs:
+        return None
+    person = _person(condition)
+    return min(_route_delivery(person, NAV_AWAY_POSE,
+                               core.route(NAV_AWAY_POSE, option.pre_pose, person, cfg)
+                               + (option.pose,), cfg) for option in standoffs)
 
 
 # ---- statistics ------------------------------------------------------------------------
@@ -483,9 +522,11 @@ def view_table(rows: list[dict], cfg: core.HandoverConfig) -> list[str]:
     """Mean in-view times of delivered episodes by group, next to their geometric best."""
     lines = ["## In-view times and their geometric best", "",
              "Geometric best: a lower bound along the route at the gate's speed x the ramp, "
-             "no waiting (the measured times include any wait at the pre-standoff).", "",
+             "no waiting (the measured times include any wait at the pre-standoff). Delivery "
+             "70: Stage 1b's delivery_outside_70_sec (empty in older rows).", "",
              "| version | group | n | outside 35 (s) | best 35 (s) | outside 70 (s) | "
-             "best 70 (s) |", "|---|---|---|---|---|---|---|"]
+             "best 70 (s) | delivery 70 (s) | best delivery 70 (s) |",
+             "|---|---|---|---|---|---|---|---|---|"]
     for version in sorted({r["rule_version"] for r in rows}):
         delivered = [r for r in rows if r["rule_version"] == version
                      and r["outcome"] in DELIVERED]
@@ -493,11 +534,20 @@ def view_table(rows: list[dict], cfg: core.HandoverConfig) -> list[str]:
             mine = [r for r in delivered if group_of(condition_of_row(r)) == group]
             bests = [geometric_best(condition_of_row(r), cfg) for r in mine]
             bests = [b for b in bests if b is not None]
-            means = [mean_of(mine, k) for k in ("time_outside_35_sec", "time_outside_70_sec")]
+            means = [mean_of(mine, k) for k in ("time_outside_35_sec", "time_outside_70_sec",
+                                                "delivery_outside_70_sec")]
             best = [statistics.fmean(b[i] for b in bests) if bests else None for i in (0, 1)]
+            deliveries = [geometric_best_delivery(condition_of_row(r), cfg) for r in mine]
+            delivery = _mean_known(deliveries)
             lines.append(f"| {version} | {group} | {len(mine)} | {_fmt(means[0])} | "
-                         f"{_fmt(best[0])} | {_fmt(means[1])} | {_fmt(best[1])} |")
+                         f"{_fmt(best[0])} | {_fmt(means[1])} | {_fmt(best[1])} | "
+                         f"{_fmt(means[2])} | {_fmt(delivery)} |")
     return lines + [""]
+
+
+def _mean_known(values: list) -> Optional[float]:
+    known = [v for v in values if v is not None]
+    return statistics.fmean(known) if known else None
 
 
 def fault_table(rows: list[dict]) -> list[str]:
@@ -550,20 +600,24 @@ def hand_extends(row: dict) -> bool:
     return row["hand_extends"] in ("1", "True", "true")
 
 
-def locked_table(rows: list[dict]) -> list[str]:
+def locked_table(rows: list[dict], stage1b: bool = False) -> list[str]:
     """
     Return the locked minimum meaningful differences, with the pooled SD of `rows`.
 
-    The thresholds are the user's (LOCKED); the pooled within-condition SD of
-    the delivered rows is shown beside them for context only.
+    The thresholds are the user's (LOCKED, or LOCKED_1B with its changes when
+    `stage1b`); the pooled within-condition SD of the delivered rows is shown
+    beside them for context only.
     """
     delivered = [r for r in rows if r["outcome"] in DELIVERED]
-    lines = [f"## {LOCKED_HEADING}", "",
+    lines = [f"## {LOCKED_1B_HEADING if stage1b else LOCKED_HEADING}", "",
              "Locked by the user before Stage 1: the Stage 0.5 proposals with three changes.",
-             "", *(f"- {change}" for change in LOCKED_CHANGES), "",
-             "| metric | rows | locked minimum meaningful difference | "
-             "pooled within-condition SD (these rows) |", "|---|---|---|---|"]
-    for metric, threshold, unit, scope, _ in LOCKED:
+             "", *(f"- {change}" for change in LOCKED_CHANGES), ""]
+    if stage1b:
+        lines += ["Changed by the user before Stage 1b (2026-11-28):", "",
+                  *(f"- {change}" for change in LOCKED_1B_CHANGES), ""]
+    lines += ["| metric | rows | locked minimum meaningful difference | "
+              "pooled within-condition SD (these rows) |", "|---|---|---|---|"]
+    for metric, threshold, unit, scope, _ in (LOCKED_1B if stage1b else LOCKED):
         mine = ([r for r in delivered if hand_extends(r)] if scope == HAND_EXTENDS_SCOPE
                 else delivered)
         s = metric_summary(mine, metric)
@@ -571,6 +625,10 @@ def locked_table(rows: list[dict]) -> list[str]:
                      f"{_fmt(None if s is None else s['pooled'])} |")
     lines.append(f"| success rate | feasible | non-inferiority margin {SUCCESS_MARGIN:g} "
                  "against rule version 2 | |")
+    if stage1b:
+        lines += [f"| offer share (outside +-70 deg) | deliveries | {OFFER_SHARE_THRESHOLD:g} "
+                  "(listed) | |",
+                  "| stopped episodes | all | none above rule version 2's on the set | |"]
     return lines + [""]
 
 
@@ -600,9 +658,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("paths", type=Path, nargs="+",
                         help="result directories (their episodes.csv) or CSV files")
     parser.add_argument("--out", type=Path, required=True, help="markdown file to write")
-    parser.add_argument("--stage1", action="store_true",
-                        help="the Stage 1 tables and verdicts of simulator rows "
-                             "(run_handover_sim_batch.py; tools/handover_stage1_tables.py)")
+    protocols = parser.add_mutually_exclusive_group()
+    protocols.add_argument("--stage1", action="store_true",
+                           help="the Stage 1 tables and verdicts of simulator rows "
+                                "(run_handover_sim_batch.py; tools/handover_stage1_tables.py)")
+    protocols.add_argument("--stage1b", action="store_true",
+                           help="the same with Stage 1b's protocol: delivery_outside_70_sec, "
+                                "sets A and B, stops relative to rule version 2")
     args = parser.parse_args(argv)
     rows = load_rows([p.expanduser() for p in args.paths])
     if not rows:
@@ -610,10 +672,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
     out = args.out.expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
-    if args.stage1:
+    if args.stage1 or args.stage1b:
         stage1 = _load("handover_stage1_tables", PKG / "tools" / "handover_stage1_tables.py")
         # This module's names, passed in: loaded by path, it is not importable by name.
-        text = stage1.render(rows, SimpleNamespace(**globals()), core.default_config())
+        text = stage1.render(rows, SimpleNamespace(**globals()), core.default_config(),
+                             "stage1b" if args.stage1b else "stage1")
     else:
         text = render(rows, core.default_config())
     out.write_text(text)

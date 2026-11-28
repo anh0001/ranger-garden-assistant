@@ -48,6 +48,10 @@ ODOM_Z_OFFSET_M = 0.010  # Gazebo rests base_footprint 10 mm below the ground
 SHOULDER_XY_M = (0.15, 0.0)  # piper_link1/2 origin in base_footprint (URDF), z 0.53
 PLACE_GRID_M = 0.02  # spacing of the table points place_pose() considers
 WAIT, OFFER, PLACE = "wait", "offer", "place"
+# Stage 1b (user, 2026-11-28): at the pre-standoff a standoff is re-chosen when it has been
+# non-free on every poll for this long; a turn persists, measurement noise (sigma <= 1 cm)
+# flickers. handover_baseline.await_hand and the simulator's wait share it.
+NON_FREE_HOLD_SEC = 0.5
 
 
 def _load_sibling(name: str):
@@ -387,6 +391,9 @@ CONTROLLER_DT_SEC = 0.02
 ROUTE_TURN_STEP_RAD = 0.1  # spacing of the footprint checks along a turn in place
 ROUTE_RADII_M = (1.2, 1.6, 2.0, 2.4)  # waypoint rings around the torso axis
 ROUTE_ANGLES = 24  # waypoints per ring
+# Stage 1b: when neither search finds a route at the start's or the goal's yaw, both run
+# again with waypoints also held at these headings (rule versions 2 to 4 and the policy).
+ROUTE_FALLBACK_YAWS = tuple(k * math.pi / 4 for k in range(8))
 # Middle legs a two-waypoint search walks at most (the facing-change searches walked
 # 165-217; each walk is a few ms): a search without a free middle leg ends in None.
 MAX_MIDDLE_LEGS = 2000
@@ -492,20 +499,20 @@ def _shorter_free(start: Pose2D, legs: tuple[Pose2D, ...], best_length: float,
             and _route_free(start, legs, person, cfg, margin))
 
 
-def _ring_poses(start: Pose2D, goal: Pose2D, person: PersonState):
-    """Waypoints on ROUTE_RADII_M around the torso axis, at the start's and the goal's yaw."""
+def _ring_poses(start: Pose2D, goal: Pose2D, person: PersonState, yaws: tuple = ()):
+    """Waypoints on ROUTE_RADII_M around the torso axis, at the start's, the goal's, `yaws`."""
     for radius in ROUTE_RADII_M:
         for k in range(ROUTE_ANGLES):
             angle = 2.0 * math.pi * k / ROUTE_ANGLES
             xy = (person.x + radius * math.cos(angle), person.y + radius * math.sin(angle))
-            for yaw in (start[2], goal[2]):
+            for yaw in (start[2], goal[2]) + tuple(yaws):
                 yield xy[0], xy[1], yaw
 
 
 def _one_waypoint(start: Pose2D, goal: Pose2D, person: PersonState, cfg: HandoverConfig,
-                  margin: float) -> Optional[tuple[Pose2D, ...]]:
+                  margin: float, yaws: tuple = ()) -> Optional[tuple[Pose2D, ...]]:
     best, best_length = None, math.inf
-    for pose in _ring_poses(start, goal, person):
+    for pose in _ring_poses(start, goal, person, yaws):
         legs = (pose, goal)
         if _shorter_free(start, legs, best_length, person, cfg, margin):
             best, best_length = legs, _length(start, legs)
@@ -513,9 +520,10 @@ def _one_waypoint(start: Pose2D, goal: Pose2D, person: PersonState, cfg: Handove
 
 
 def _two_waypoints(start: Pose2D, goal: Pose2D, person: PersonState, cfg: HandoverConfig,
-                   margin: float) -> Optional[tuple[Pose2D, ...]]:
+                   margin: float, yaws: tuple = ()) -> Optional[tuple[Pose2D, ...]]:
     """Return the shortest start -> a -> b -> goal via free ring poses with three free legs."""
-    poses = [p for p in _ring_poses(start, goal, person) if _pose_free(p, person, cfg, margin)]
+    poses = [p for p in _ring_poses(start, goal, person, yaws)
+             if _pose_free(p, person, cfg, margin)]
     firsts = [p for p in poses if _route_free(start, (p,), person, cfg, margin)]
     lasts = [p for p in poses if _route_free(p, (goal,), person, cfg, margin)]
     pairs = sorted(((a, b) for a in firsts for b in lasts if a != b),
@@ -553,8 +561,9 @@ def route(start: Pose2D, goal: Pose2D, person: PersonState, cfg: HandoverConfig,
     keep-out. Direct when free; else the shortest route via one waypoint on
     ROUTE_RADII_M around the torso axis, held at the start's or the goal's
     yaw; with max_waypoints 2 (rule version 2) else the shortest via two such
-    waypoints. None is free: direct when direct_fallback (rule version 1: the
-    safety layer still stops it), else None.
+    waypoints, and when neither exists (Stage 1b) the same two searches with
+    waypoints also held at ROUTE_FALLBACK_YAWS. None is free: direct when
+    direct_fallback (rule version 1: the safety layer still stops it), else None.
     """
     direct = (goal,)
     if direct_free(start, goal, person, cfg):
@@ -563,6 +572,9 @@ def route(start: Pose2D, goal: Pose2D, person: PersonState, cfg: HandoverConfig,
     best = _one_waypoint(start, goal, person, cfg, margin)
     if best is None and max_waypoints >= 2:
         best = _two_waypoints(start, goal, person, cfg, margin)
+        if best is None and ROUTE_FALLBACK_YAWS:
+            best = (_one_waypoint(start, goal, person, cfg, margin, ROUTE_FALLBACK_YAWS)
+                    or _two_waypoints(start, goal, person, cfg, margin, ROUTE_FALLBACK_YAWS))
     if best is None:
         return direct if direct_fallback else None
     return best

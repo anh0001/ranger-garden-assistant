@@ -190,3 +190,86 @@ def test_the_fit_reads_repetitions_0_and_1_only():
     episodes = fit.fit_episodes(rows, RESULTS)
 
     assert episodes and {e.row["repetition"] for e in episodes} == {"0", "1"}
+
+
+# ---- Stage 1b: the delivery measure against the scan survey's bags ------------------------------
+
+
+try:  # the replay decodes the bags with the ROS Python
+    from rclpy.serialization import deserialize_message
+except ImportError:
+    deserialize_message = None
+
+HAVE_BAGS = all((fit.SURVEY_ROOT / f"bag_{e}" / f"bag_{e}_0.db3").exists()
+                for e in fit.SURVEY_EPISODES)
+
+
+def test_the_detach_offset_is_the_logs_release_to_detach_time():
+    events = fit.log_events("\n".join([
+        _line(10.0, "grasp -> release 'vitamin_bottle' (already detached)"),
+        _line(194.0, "phase RELEASE"),
+        _line(194.001, "release permitted: the person takes the object"),
+        _line(194.11, "grasp -> release 'vitamin_bottle' (detached)"),
+        _line(194.12, "phase RETREAT"),
+    ]))
+
+    assert fit.detach_offset(events) == pytest.approx(0.11)
+    with pytest.raises(ValueError, match="detach"):
+        fit.detach_offset(fit.log_events(LOG))  # a RELEASE phase, no detach line
+
+
+def test_the_survey_fixture_has_the_four_episodes_and_passes_the_self_check():
+    rows = fit.read_fixture(fit.SURVEY_FIXTURE)
+
+    assert [r["episode_id"] for r in rows] == [str(e) for e in fit.SURVEY_EPISODES]
+    assert list(rows[0]) == list(fit.SURVEY_COLUMNS)
+    assert fit.self_check(rows) == []
+    assert all(float(r["delivery_window_sec"]) >= float(r["delivery_outside_70_sec"]) >= 0.0
+               for r in rows)
+
+
+def test_the_self_check_names_a_replay_more_than_0_3_s_off():
+    rows = [{"episode_id": "4", "time_outside_70_sec": "35.952",
+             "replayed_time_outside_70_sec": "36.3"}]
+
+    assert fit.self_check(rows) and "4" in fit.self_check(rows)[0]
+
+
+def test_the_survey_rule_passes_within_2_s_and_fails_beyond():
+    gazebo = [{"episode_id": "4", "facing_deg": "0.0", "delivery_outside_70_sec": "40.0",
+               "delivery_window_sec": "54.0"},
+              {"episode_id": "12", "facing_deg": "30.0", "delivery_outside_70_sec": "50.0",
+               "delivery_window_sec": "51.0"}]
+
+    def simulated(a, b):
+        return {"4": {"delivery_outside_70_sec": a, "delivery_window_sec": "52",
+                      "outcome": "handover"},
+                "12": {"delivery_outside_70_sec": b, "delivery_window_sec": "52",
+                       "outcome": "handover"}}
+
+    assert fit.survey_rule(gazebo, simulated("41.9", "48.1")).passed
+    assert not fit.survey_rule(gazebo, simulated("42.1", "50")).passed
+    assert not fit.survey_rule(gazebo, {"4": simulated("40", "50")["4"]}).passed  # a missing row
+
+
+def test_the_bags_are_opened_read_only(tmp_path):
+    path = tmp_path / "bag.db3"
+    import sqlite3
+    with sqlite3.connect(path) as writable:
+        writable.execute("CREATE TABLE topics (id INTEGER, name TEXT)")
+
+    connection = fit.open_read_only(path)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            connection.execute("INSERT INTO topics VALUES (1, '/odom')")
+    finally:
+        connection.close()
+
+
+@pytest.mark.skipif(deserialize_message is None or not HAVE_BAGS,
+                    reason="needs rclpy and the Stage 0.5 scan survey's bags")
+def test_the_replay_of_the_bags_gives_the_fixture():
+    rows = fit.survey_rows(fit.SURVEY_ROOT)
+
+    assert [{k: str(v) for k, v in r.items()} for r in rows] == fit.read_fixture(
+        fit.SURVEY_FIXTURE)

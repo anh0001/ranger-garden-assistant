@@ -353,7 +353,7 @@ def test_the_node_never_reads_the_measured_person(make_node):
     assert "/person/ground_truth/body_pose" in topics
 
 
-@pytest.mark.parametrize("name", ["rate", "moving_speed", "place_tolerance"])
+@pytest.mark.parametrize("name", ["rate", "moving_speed", "place_tolerance", "delivery_radius"])
 def test_non_positive_parameters_fail_at_start(make_node, name):
     with pytest.raises(ValueError, match=name):
         make_node(**{name: 0.0})
@@ -550,8 +550,11 @@ def test_the_row_carries_the_stage_0_5_settings():
 
     assert list(row) == list(recorder.COLUMNS)
     assert recorder.COLUMNS[:26] == recorder.STAGE_0_COLUMNS
-    # Changed by design in Stage 1: 40 columns, then the 8 of STAGE_1_COLUMNS.
-    assert len(recorder.COLUMNS) == 48 and recorder.COLUMNS[40:] == recorder.STAGE_1_COLUMNS
+    # Changed by design in Stage 1b: 40 columns, the 8 of STAGE_1_COLUMNS, the 2 of
+    # STAGE_1B_COLUMNS.
+    assert len(recorder.COLUMNS) == 50 and recorder.COLUMNS[40:48] == recorder.STAGE_1_COLUMNS
+    assert recorder.COLUMNS[:40] == recorder.STAGE_0_5_COLUMNS
+    assert recorder.COLUMNS[48:] == recorder.STAGE_1B_COLUMNS
     assert (row["rule_version"], row["repetition"], row["attempt"], row["fault_phase"],
             row["scan_check"], row["failed_step"]) == (2, 1, 1, "APPROACH", "observe", "")
 
@@ -662,3 +665,167 @@ def _cue_settings():
         hand_speed=0.5, hand_rest=(0.25, 0.18, 0.62), hand_extended=(0.4, 0.2, 0.8),
         take_reach=0.65, shoulder_height=1.0, footprint=CFG.footprint, occupied=True,
         extend_from_occupied=True)
+
+
+# ---- Stage 1b: the delivery measure ----------------------------------------------------------
+
+
+def _at(bearing_deg, distance, facing=0.0):
+    """Return a base pose at `bearing_deg` and `distance` from the torso axis, facing it."""
+    angle = facing + math.radians(bearing_deg)
+    return (PERSON_XY[0] + distance * math.cos(angle), PERSON_XY[1] + distance * math.sin(angle),
+            core.wrap_angle(angle + math.pi))
+
+
+def _stand(metrics, pose, start, seconds):
+    """Hold the base still at `pose` from `start` for `seconds`; return the time."""
+    t = start
+    for _ in range(int(round(seconds / DT))):
+        t = round(t + DT, 6)
+        metrics.on_base(pose, 0.0)
+        metrics.step(t)
+    return t
+
+
+def _delivery(row):
+    return float(row["delivery_outside_70_sec"]), float(row["delivery_window_sec"])
+
+
+def test_standing_out_of_view_counts_for_the_delivery_measure_and_not_the_old_one():
+    metrics = _metrics()
+    metrics.on_person(_person())
+    metrics.on_base(_at(100.0, 1.7), 0.0)
+    metrics.on_phase("TRANSIT", 0.0)
+    t = _stand(metrics, _at(100.0, 1.7), 0.0, 2.0)  # beyond view_radius, waiting in TRANSIT
+    metrics.on_phase("WAIT", t)
+    t = _stand(metrics, _at(100.0, 1.2), t, 3.0)  # standing and offering, in WAIT
+    metrics.on_phase("DONE: timeout", t)
+
+    row = metrics.row(recorder.EpisodeInfo())
+
+    assert row["time_outside_70_sec"] == 0.0
+    assert _delivery(row) == pytest.approx((5.0, 5.0), abs=1e-6)
+
+
+def test_nothing_counts_for_the_delivery_measure_before_the_first_pose_within_2_m():
+    metrics = _metrics()
+    metrics.on_person(_person())
+    metrics.on_base(_at(100.0, 2.4), 0.0)
+    metrics.on_phase("TRANSIT", 0.0)
+    t = _stand(metrics, _at(100.0, 2.4), 0.0, 2.0)
+    t = _stand(metrics, _at(100.0, 1.9), t, 1.0)  # entered: from now on, at any distance
+    t = _stand(metrics, _at(100.0, 2.4), t, 1.0)
+    t = _stand(metrics, _at(0.0, 2.4), t, 0.5)  # in view: the window only
+    metrics.on_phase("DONE: no_route", t)
+
+    assert _delivery(metrics.row(recorder.EpisodeInfo())) == pytest.approx((2.0, 2.5), abs=1e-6)
+
+
+def test_a_base_never_within_2_m_has_a_delivery_measure_of_zero():
+    metrics = _metrics()
+    metrics.on_person(_person())
+    metrics.on_phase("TRANSIT", 0.0)
+    t = _stand(metrics, _at(150.0, 2.6), 0.0, 3.0)
+    metrics.on_phase("DONE: no_standoff", t)
+
+    assert _delivery(metrics.row(recorder.EpisodeInfo())) == (0.0, 0.0)
+
+
+def test_the_delivery_measure_ends_at_the_detach_in_gazebo():
+    metrics = _metrics()
+    metrics.on_person(_person(take=True))
+    metrics.on_grasp_state("attached")
+    metrics.on_phase("TRANSIT", 0.0)
+    t = _stand(metrics, _at(100.0, 1.2), 0.0, 2.0)
+    metrics.on_grasp_state("detached", t + 0.02)  # between two ticks
+    t = _stand(metrics, _at(100.0, 1.2), t, 3.0)
+    metrics.on_phase("DONE: handover", t)
+
+    row = metrics.row(recorder.EpisodeInfo())
+
+    assert _delivery(row) == pytest.approx((2.02, 2.02), abs=1e-6)
+    assert row["viol_release"] == 0
+
+
+def test_a_detach_without_a_time_ends_the_delivery_measure_at_the_last_step():
+    metrics = _metrics()
+    metrics.on_person(_person(take=True))
+    metrics.on_grasp_state("attached")
+    metrics.on_phase("TRANSIT", 0.0)
+    t = _stand(metrics, _at(100.0, 1.2), 0.0, 2.0)
+    metrics.on_grasp_state("detached")
+    t = _stand(metrics, _at(100.0, 1.2), t, 1.0)
+    metrics.on_phase("DONE: handover", t)
+
+    assert _delivery(metrics.row(recorder.EpisodeInfo())) == pytest.approx((2.0, 2.0), abs=1e-6)
+
+
+def test_the_delivery_measure_ends_at_on_release_in_the_simulator():
+    metrics = _metrics()
+    metrics.on_person(_person())  # no take: a set-down
+    metrics.on_phase("TRANSIT", 0.0)
+    t = _stand(metrics, _at(100.0, 1.2), 0.0, 1.5)
+    metrics.on_release(t)
+    t = _stand(metrics, _at(100.0, 1.2), t, 2.0)
+    metrics.on_phase("DONE: set_down", t)
+
+    row = metrics.row(recorder.EpisodeInfo())
+
+    assert _delivery(row) == pytest.approx((1.5, 1.5), abs=1e-6)
+    assert row["viol_release"] == 0 and row["success"] == 1
+
+
+def test_a_timeout_ends_the_delivery_measure_at_the_retreat():
+    metrics = _metrics()
+    metrics.on_person(_person())
+    metrics.on_phase("TRANSIT", 0.0)
+    t = _stand(metrics, _at(100.0, 1.2), 0.0, 1.0)
+    metrics.on_phase("WAIT", t)
+    t = _stand(metrics, _at(100.0, 1.2), t, 2.0)
+    metrics.on_phase("RETREAT", t)
+    t = _stand(metrics, _at(100.0, 1.2), t, 4.0)
+    metrics.on_phase("DONE: timeout", t)
+
+    assert _delivery(metrics.row(recorder.EpisodeInfo())) == pytest.approx((3.0, 3.0), abs=1e-6)
+
+
+def test_a_release_at_the_time_of_the_last_step_keeps_the_closing_reference():
+    # The simulator releases on a tick: a zero step must not reset the closing speeds.
+    def closing(release):
+        metrics = _metrics()
+        metrics.on_person(_person())
+        metrics.on_base((PERSON_XY[0], 0.4, LEFT_YAW), 0.0)
+        metrics.on_phase("TRANSIT", 0.0)
+        t = _stand(metrics, (PERSON_XY[0], 0.4, LEFT_YAW), 0.0, 1.0)
+        if release:
+            metrics.on_release(t)
+        metrics.on_base((PERSON_XY[0], 0.395, LEFT_YAW), 0.1)  # one fast step after it
+        metrics.step(round(t + DT, 6))
+        metrics.on_phase("DONE: handover", round(t + DT, 6))
+        row = metrics.row(recorder.EpisodeInfo())
+        return row["max_closing_speed_mps"], row["max_closing_far_mps"]
+
+    assert closing(True) == closing(False) == pytest.approx((0.1, 0.1), abs=1e-6)
+
+
+def test_the_delivery_radius_is_a_limit_of_the_recorder():
+    assert recorder.Limits().delivery_radius == recorder.DELIVERY_RADIUS_M == 2.0
+
+
+def test_the_node_passes_the_detach_time(make_node):
+    node = make_node()
+    node._now = lambda: 7.5
+    calls = []
+    node._metrics.on_grasp_state = lambda state, now=None: calls.append((state, now))
+
+    node._on_grasp(String(data="detached"))
+
+    assert calls == [("detached", 7.5)]
+
+
+def test_a_48_column_file_of_stage_1_is_refused_for_appending(tmp_path):
+    path = tmp_path / "episodes.csv"
+    path.write_text(",".join(recorder.COLUMNS[:48]) + "\n")
+
+    with pytest.raises(ValueError, match="48 columns"):
+        recorder.write_row(path, _metrics().row(recorder.EpisodeInfo()))

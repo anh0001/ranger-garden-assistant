@@ -328,6 +328,40 @@ def test_a_stage_0_5_file_loads_with_the_stage_1_defaults(tmp_path):
             loaded["feasible"], loaded["offer_bearing_deg"]) == ("0", "", "gazebo", "", "", "")
 
 
+def test_a_stage_1_file_loads_with_the_delivery_columns_empty(tmp_path):
+    path = tmp_path / "episodes.csv"
+    row = batch.episode_row(batch.baseline_episodes(0)[0], "handover")
+    with path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=recorder.COLUMNS[:48])
+        writer.writeheader()
+        writer.writerow({key: row.get(key, "") for key in recorder.COLUMNS[:48]})
+
+    (loaded,) = analyze.load_rows([tmp_path])
+
+    assert (loaded["delivery_outside_70_sec"], loaded["delivery_window_sec"]) == ("", "")
+
+
+def test_the_geometric_best_delivery_is_a_lower_bound_counted_from_2_m():
+    condition = analyze.condition_of_episode(batch.baseline_episodes(0)[0])
+
+    best = analyze.geometric_best_delivery(condition, CFG)
+
+    assert 0.0 < best < 60.0
+    assert analyze.geometric_best_delivery(analyze.Condition(90.0, "left", False, 0.5, 1.0, 0.0),
+                                           CFG) is None  # infeasible: no standoff
+
+
+def test_the_view_table_has_the_delivery_measure_and_its_geometric_best(tmp_path):
+    episode = batch.baseline_episodes(0)[0]
+    _write(tmp_path, episode, "handover", duration_sec="90", time_outside_70_sec="30",
+           time_outside_35_sec="35", delivery_outside_70_sec="36")
+
+    text = "\n".join(analyze.view_table(analyze.load_rows([tmp_path]), CFG))
+
+    assert "delivery 70 (s) | best delivery 70 (s) |" in text
+    assert "| 36 |" in text
+
+
 def test_the_cue_and_the_policy_keep_their_episodes_apart(tmp_path):
     episode = batch.baseline_episodes(0)[0]
     for occupied, policy in ((False, ""), (True, ""), (False, "seed0")):
@@ -430,3 +464,165 @@ def test_main_writes_the_stage1_report(tmp_path):
                         + ["--stage1", "--out", str(out)]) == 0
     text = out.read_text()
     assert "## Verdicts" in text and "Locked minimum meaningful differences" in text
+
+
+# ---- --stage1b: the new primary measure, the stress set, relative stops, families -----------
+
+
+FAMILY_SEEDS = [f"stage1b_seed{k}" for k in range(5)]
+
+
+def _report_1b(tmp_path, policy_delivery, rule_stops=0, policy_stops=0, seeds=FAMILY_SEEDS,
+               sets=("A", "B"), **policy_values):
+    """Rule 2 and a policy family on `sets`; stops on the first set; delivery is the primary."""
+    def rows(decider, delivery, stops, **values):
+        for test_set in sets:
+            _sim_rows(tmp_path, decider, 30.0, test_set=test_set,
+                      delivery_outside_70_sec=delivery, **values)
+        if stops:
+            path = tmp_path / decider / "episodes.csv"
+            lines = path.read_text().splitlines()
+            header = lines[0].split(",")
+            fixed = []
+            for i, line in enumerate(lines[1:]):
+                cells = line.split(",")
+                if i < stops:
+                    cells[header.index("outcome")] = "stopped"
+                    cells[header.index("success")] = "0"
+                fixed.append(",".join(cells))
+            path.write_text("\n".join([lines[0], *fixed]) + "\n")
+
+    rows("rule2", 30.0, rule_stops)
+    for k, seed in enumerate(seeds):
+        value = policy_delivery(k) if callable(policy_delivery) else policy_delivery
+        rows(seed, value, policy_stops, **policy_values)
+    loaded = analyze.load_rows([tmp_path / d for d in ["rule2", *seeds]])
+    return stage1.Stage1(analyze.final_rows(loaded), analyze, CFG,
+                         stage1.protocol(analyze, "stage1b"))
+
+
+def test_the_stage1b_locked_rows_put_the_delivery_measure_first_and_keep_the_old_primary():
+    assert analyze.LOCKED_1B[0] == ("delivery_outside_70_sec", 2.0, "s",
+                                    analyze.HAND_EXTENDS_SCOPE, -1)
+    assert analyze.LOCKED_1B[1:] == analyze.LOCKED
+    assert analyze.OFFER_SHARE_THRESHOLD == 0.05
+
+
+def test_the_stage1b_verdict_uses_the_delivery_measure(tmp_path):
+    better = _report_1b(tmp_path / "a", 25.0).verdict("rule2", "stage1b")
+    worse = _report_1b(tmp_path / "b", 28.1).verdict("rule2", "stage1b")
+
+    assert better.better
+    assert better.sentence.startswith("In the kinematic simulator, the Stage 1b policy is "
+                                      "meaningfully better than rule version 2")
+    assert not worse.better and "failed: rule 1 on A" in worse.sentence
+
+
+def test_one_stop_per_seed_passes_rule_3_when_rule_2_has_one_and_fails_when_it_has_none(
+        tmp_path):
+    level = _report_1b(tmp_path / "a", 25.0, rule_stops=1, policy_stops=1)
+    above = _report_1b(tmp_path / "b", 25.0, rule_stops=0, policy_stops=1)
+
+    assert level.verdict("rule2", "stage1b").better
+    verdict = above.verdict("rule2", "stage1b")
+    assert not verdict.better and "rule 3 on A" in verdict.sentence
+
+
+def test_rule_3_without_rule_2_rows_is_not_better(tmp_path):
+    report = _report_1b(tmp_path, 25.0)
+    report.by[("A", "rule3")] = list(report.by[("A", "rule2")])
+    report.rules.append("rule3")
+    del report.by[("A", "rule2")]
+
+    verdict = report.verdict("rule3", "stage1b")
+
+    assert not verdict.better and "no rule version 2 rows" in verdict.sentence
+
+
+def test_the_stress_set_never_enters_the_verdict(tmp_path):
+    _report_1b(tmp_path / "stress", 35.0, sets=("A_stress",))  # much worse there
+    _report_1b(tmp_path / "ab", 25.0)
+    rows = analyze.load_rows([tmp_path / s / d for s in ("stress", "ab")
+                              for d in ["rule2", *FAMILY_SEEDS]])
+    report = stage1.Stage1(analyze.final_rows(rows), analyze, CFG,
+                           stage1.protocol(analyze, "stage1b"))
+
+    verdict = report.verdict("rule2", "stage1b")
+
+    assert report.sets == ["A", "A_stress", "B"] and verdict.better
+    assert [line.split("|")[1].strip() for line in verdict.lines] == ["A", "B"]
+    assert "### Set A_stress (stress set: not in the verdict): outcomes" in report.render()
+
+
+def test_a_worse_offer_share_above_its_threshold_is_named(tmp_path):
+    report = _report_1b(tmp_path, 25.0, offer_bearing_deg=10.0)
+    for seed in FAMILY_SEEDS:  # 1 of the 10 deliveries per seed from outside +-70 deg
+        report.by[("A", seed)][0]["offer_bearing_deg"] = "80.0"
+    for row in report.by[("A", "rule2")]:
+        row["offer_bearing_deg"] = "10.0"
+    share = report.offer_share(report.by[("A", FAMILY_SEEDS[0])])
+
+    verdict = report.verdict("rule2", "stage1b")
+
+    assert share == pytest.approx(0.1)  # 1 of 10 deliveries
+    assert verdict.better and "worse in offer share by 0.1" in verdict.sentence
+
+
+def test_two_families_give_two_verdict_blocks_with_their_own_names(tmp_path):
+    _report_1b(tmp_path, 25.0)
+    for k in range(5):
+        _sim_rows(tmp_path, f"stage1_seed{k}", 30.0, delivery_outside_70_sec=29.0)
+    deciders = ["rule2", *FAMILY_SEEDS, *[f"stage1_seed{k}" for k in range(5)]]
+    rows = analyze.load_rows([tmp_path / d for d in deciders])
+    report = stage1.Stage1(analyze.final_rows(rows), analyze, CFG,
+                           stage1.protocol(analyze, "stage1b"))
+
+    text = "\n".join(report.verdict_section())
+
+    assert list(report.families) == ["stage1", "stage1b"]
+    assert "### The Stage 1 policy: against rule version 2" in text
+    assert "### The Stage 1b policy: against rule version 2" in text
+    assert "the Stage 1 policy is not meaningfully better than rule version 2" in text
+    assert stage1.family_of("seed0") == "policy" and stage1.family_of("stage1b_seed3") == (
+        "stage1b")
+
+
+def test_a_verdict_without_set_b_is_not_better(tmp_path):
+    verdict = _report_1b(tmp_path, 25.0, sets=("A",)).verdict("rule2", "stage1b")
+
+    assert not verdict.better and "set B (no rows)" in verdict.sentence
+
+
+def test_the_matches_sentence_names_the_family(tmp_path):
+    report = _report_1b(tmp_path, 25.0)
+    for test_set in ("A", "B"):
+        report.by[(test_set, "rule3")] = [
+            dict(r, rule_version="3", delivery_outside_70_sec="26.0")
+            for r in report.by[(test_set, "rule2")]]
+    report.rules.append("rule3")
+
+    text = "\n".join(report.verdict_section())
+
+    assert ("**The Stage 1b policy matches rule version 3; learning adds nothing over that "
+            "rule in the kinematic simulator.**") in text
+
+
+def test_the_stage1b_outcome_table_counts_the_violation_episodes(tmp_path):
+    report = _report_1b(tmp_path, 25.0)
+    report.by[("A", "rule2")][0]["viol_contact_sec"] = "0.1"
+
+    text = "\n".join(report.outcome_table("A"))
+
+    assert "| violations |" in text
+    assert "| rule2 | 10 | 10 | 10 | 0 | 0 | 0 | 0 | 0 | 1 |" in text
+
+
+def test_main_writes_the_stage1b_report(tmp_path):
+    _report_1b(tmp_path, 25.0)
+    out = tmp_path / "stage1b.md"
+
+    assert analyze.main([str(tmp_path / d) for d in ["rule2", *FAMILY_SEEDS]]
+                        + ["--stage1b", "--out", str(out)]) == 0
+    text = out.read_text()
+    assert text.startswith("# Stage 1b") and "delivery_outside_70_sec" in text
+    assert "## Verdicts" in text

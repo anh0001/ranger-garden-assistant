@@ -609,3 +609,74 @@ def test_the_controller_path_is_cached_and_takes_lists():
 
     assert core.controller_path([0.0, 0.0], [1.0, 0.5], 0.3) == first
     assert core.controller_path((0.0, 0.0), (1.0, 0.5), 0.3) is first  # the same object
+
+
+# ---- Stage 1b: fallback headings for the waypoints ---------------------------------------------
+
+
+def _shifted_case():
+    """Set B's no_route case: the group shifted south, facing 16.6 deg, a south pre-standoff."""
+    dx, dy = 0.039, -0.048
+    cfg = _sim().shifted_config(CFG, dx, dy)
+    person = core.PersonState(0.504 + dx, -0.858 + dy, math.radians(16.6), (0.0, 0.0, 0.6),
+                              False, False, 0.0)
+    pose = core.standoff_pose(person, math.radians(-90.0), 0.6, 0.0, cfg)
+    return person, core.pre_standoff_pose(person, pose, cfg), cfg
+
+
+def _sim():
+    spec = importlib.util.spec_from_file_location("handover_episode",
+                                                  PKG / "scripts" / "handover_episode.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+NAV_AWAY = (-2.0, 0.0, 3.1416)
+
+
+def test_the_fallback_headings_are_the_eight_multiples_of_45_deg():
+    assert core.ROUTE_FALLBACK_YAWS == pytest.approx(tuple(k * math.pi / 4 for k in range(8)))
+
+
+def test_a_route_with_two_waypoints_falls_back_to_a_45_deg_heading(monkeypatch):
+    person, pre, cfg = _shifted_case()
+
+    found = core.route(NAV_AWAY, pre, person, cfg, max_waypoints=2, direct_fallback=False)
+    monkeypatch.setattr(core, "ROUTE_FALLBACK_YAWS", ())
+    without = core.route(NAV_AWAY, pre, person, cfg, max_waypoints=2, direct_fallback=False)
+
+    assert without is None
+    assert len(found) == 2 and found[-1] == pre
+    assert math.degrees(found[0][2]) == pytest.approx(135.0)
+    margin = core._route_margin(NAV_AWAY, pre, person, cfg)
+    assert core._route_free(NAV_AWAY, found, person, cfg, margin)
+
+
+def test_a_one_waypoint_search_never_uses_the_fallback():
+    person, pre, cfg = _shifted_case()
+
+    assert core.route(NAV_AWAY, pre, person, cfg, max_waypoints=1,
+                      direct_fallback=False) is None
+    assert core.route(NAV_AWAY, pre, person, cfg) == (pre,)  # version 1: direct
+
+
+def test_the_fallback_search_is_capped_like_the_default_one(monkeypatch):
+    person, pre, cfg = _shifted_case()
+    real, middles = core._route_free, []
+
+    def no_middle_leg(start, legs, person, cfg, margin):
+        middle = start[:2] != NAV_AWAY[:2] and legs[0] != pre
+        middles.append(middle)
+        return False if middle else real(start, legs, person, cfg, margin)
+
+    def no_waypoint_route(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(core, "_route_free", no_middle_leg)
+    monkeypatch.setattr(core, "_one_waypoint", no_waypoint_route)
+    monkeypatch.setattr(core, "MAX_MIDDLE_LEGS", 50)
+
+    assert core.route(NAV_AWAY, pre, person, cfg, max_waypoints=2,
+                      direct_fallback=False) is None
+    assert sum(middles) == 100  # 50 at the default headings, 50 with the fallback ones

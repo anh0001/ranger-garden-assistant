@@ -295,3 +295,257 @@ def test_a_misread_flag_reaches_the_decisions():
     point = next(sim.KinematicEpisode(spec, CFG, _v2()).steps())
 
     assert point.person.occupied is True
+
+
+# ---- Stage 1b: the delivery measure ------------------------------------------------------------
+
+
+def test_the_delivery_radius_holds_every_pre_standoff_and_not_the_away_pose():
+    radius = sim.metrics_model.DELIVERY_RADIUS_M
+    for facing_deg in range(0, 91, 10):
+        person = core.PersonState(*sim.PERSON_XY, math.radians(facing_deg), (0.0, 0.0, 0.6),
+                                  True, False, 0.0)
+        for bearing in CFG.candidate_bearings:
+            for distance in CFG.candidate_distances:
+                pose = core.standoff_pose(person, bearing, distance, 0.0, CFG)
+                pre = core.pre_standoff_pose(person, pose, CFG)
+                assert math.dist(pre[:2], sim.PERSON_XY) < radius
+    for dx in (-0.05, 0.0, 0.05):
+        for dy in (-0.05, 0.0, 0.05):
+            torso = (sim.PERSON_XY[0] + dx, sim.PERSON_XY[1] + dy)
+            assert math.dist(sim.NAV_AWAY_POSE[:2], torso) > radius
+
+
+def test_a_handover_counts_the_delivery_from_2_m_to_the_release():
+    episode = sim.KinematicEpisode(_spec(0.0, "right"), CFG, _v1())
+    steps = episode.steps()
+    try:
+        point = next(steps)
+        while True:
+            point = steps.send(sim.answer_of(episode.motion, point))
+    except StopIteration as done:
+        row = done.value
+
+    assert row["outcome"] == "handover"
+    window, outside = float(row["delivery_window_sec"]), float(row["delivery_outside_70_sec"])
+    # The release ends it: the retreat (back off, hand back, carry, two drives) is not in it.
+    assert 0.0 < outside <= window < float(row["duration_sec"]) - 8.0
+    assert outside >= float(row["time_outside_70_sec"]) - 1e-6
+
+
+class ReleaseProbe(sim.KinematicEpisode):
+    """Records whether the delivery measure had ended when the retreat began."""
+
+    def _retreat(self):
+        self.ended_before_retreat = self.metrics._delivery_over
+        return super()._retreat()
+
+
+def test_a_set_down_in_the_simulator_ends_the_delivery_and_is_a_legal_release():
+    episode = ReleaseProbe(_spec(0.0, "left", extends=False), CFG, _v1())
+    steps = episode.steps()
+    try:
+        point = next(steps)
+        while True:
+            point = steps.send(sim.answer_of(episode.motion, point))
+    except StopIteration as done:
+        row = done.value
+
+    assert episode.ended_before_retreat  # on_release, not the RETREAT phase
+    assert row["outcome"] == "set_down"
+    assert row["viol_release"] == 0 and row["success"] == 1
+    assert 0.0 < float(row["delivery_window_sec"]) < float(row["duration_sec"]) - 8.0
+
+
+def test_the_delivery_time_counts_a_leg_beyond_view_radius_once_inside_2_m():
+    person = core.PersonState(*sim.PERSON_XY, 0.0, (0.0, 0.0, 0.6), True, False, 0.0)
+
+    def at(bearing_deg, distance):
+        angle = math.radians(bearing_deg)
+        return (person.x + distance * math.cos(angle), person.y + distance * math.sin(angle),
+                angle + math.pi)
+
+    start, legs = at(100.0, 1.8), (at(80.0, 1.8),)  # 1.8 m: beyond view_radius, within 2 m
+
+    _, outside_70 = sim.route_view_times(person, start, legs, CFG)
+    delivery = sim.route_delivery_time(person, start, legs, CFG)
+
+    assert outside_70 == 0.0 and delivery > 0.0
+    assert sim.route_delivery_time(person, start, legs, CFG, radius=1.7) == 0.0
+
+
+def test_the_delivery_time_of_the_last_leg_of_a_side_standoff_is_its_whole_leg():
+    person = core.PersonState(*sim.PERSON_XY, 0.0, (0.0, 0.0, 0.6), True, False, 0.0)
+    pose = core.standoff_pose(person, math.radians(-90.0), 0.9, 0.0, CFG)
+    pre = core.pre_standoff_pose(person, pose, CFG)
+
+    delivery = sim.route_delivery_time(person, pre, (pose,), CFG)
+    _, outside_70 = sim.route_view_times(person, pre, (pose,), CFG)
+
+    # The pre-standoff (1.594 m) is beyond view_radius: the old twin misses the leg's start.
+    assert delivery > outside_70 > 0.0
+
+
+# ---- Stage 1b: the causes of the stops ---------------------------------------------------------
+
+
+def _person_at(facing_deg):
+    return core.PersonState(*sim.PERSON_XY, math.radians(facing_deg), (0.0, 0.0, 0.6), False,
+                            False, 0.0)
+
+
+class StillPerson(sim.KinematicEpisode):
+    """The measured and the true person held at `person`: the geometry under the test's control."""
+
+    def __init__(self, *args, person=None, **kwargs):
+        self.fixed = person
+        super().__init__(*args, **kwargs)
+
+    def _sample(self):
+        super()._sample()
+        if self.fixed is not None:
+            self.measured = self.truth = self.fixed
+
+
+class DipOnce(sim.KinematicEpisode):
+    """handover_safety's scale is 0 on the third tick of a leg only (one noisy sample)."""
+
+    def _scale(self):
+        self.calls = getattr(self, "calls", 0) + 1
+        return 0.0 if self.calls == 3 else super()._scale()
+
+
+def _leg_back(episode_class):
+    episode = episode_class(_spec(), CFG, _v2())
+    episode._set_phase(sim.TRANSIT)  # the window counts the stops
+    target = (episode.base[0] - 0.3, episode.base[1], episode.base[2])
+    return episode, episode._leg(target)
+
+
+def test_a_leg_whose_clearance_dips_under_the_stop_distance_for_one_tick_arrives():
+    plain, plain_arrived = _leg_back(sim.KinematicEpisode)
+    dipped, dipped_arrived = _leg_back(DipOnce)
+
+    assert plain_arrived and dipped_arrived
+    assert dipped.now == pytest.approx(plain.now + sim.SimTiming().tick_sec)
+    assert dipped.metrics.values["safety_stops"] == 1 and dipped.metrics._safety == "OK"
+    assert plain.metrics.values["safety_stops"] == 0
+
+
+def test_a_leg_held_under_the_stop_distance_stands_to_the_drive_timeout_and_stops():
+    person = _person_at(0.0)
+    episode = StillPerson(_spec(), CFG, _v2(), person=person)
+    episode._set_phase(sim.TRANSIT)
+    episode.base = core.standoff_pose(person, 0.0, 0.0, 0.0, CFG)  # front edge at the knees
+    assert core.footprint_clearance(episode.base, CFG.footprint, person, CFG) < CFG.stop_distance
+    start = episode.now
+
+    arrived = episode._leg((episode.base[0] + 0.5, episode.base[1], episode.base[2]))
+
+    assert not arrived
+    assert episode.now - start == pytest.approx(sim.SimTiming().drive_timeout_sec)
+    assert episode.metrics.values["safety_stops"] == 1
+    assert episode.metrics._safety == sim.STOP_REASON
+
+
+def test_an_mpc_move_into_the_person_holds_the_base_at_the_stop_distance():
+    person = _person_at(0.0)
+    episode = StillPerson(_spec(), CFG, _v2(), person=person)
+    episode._set_phase(sim.TRANSIT)
+    start = core.standoff_pose(person, 0.0, 0.9, 0.0, CFG)
+    end = core.standoff_pose(person, 0.0, 0.3, 0.0, CFG)
+    assert core.footprint_clearance(start, CFG.footprint, person, CFG) > CFG.stop_distance
+    assert core.footprint_clearance(end, CFG.footprint, person, CFG) < 0.0
+    episode.base, began = start, episode.now
+    seconds, tick = 5.0, sim.SimTiming().tick_sec
+    step = math.dist(start[:2], end[:2]) / round(seconds / tick)
+
+    episode._mpc_move(end, seconds)
+
+    clearance = core.footprint_clearance(episode.base, CFG.footprint, person, CFG)
+    assert CFG.stop_distance - step - 1e-9 <= clearance < CFG.stop_distance
+    assert episode.now - began == pytest.approx(seconds)  # the reach still lasts its time
+    assert episode.metrics.values["safety_stops"] == 1 and episode._speed == 0.0
+
+
+def test_an_mpc_move_away_from_a_near_person_is_not_held_once_clear():
+    person = _person_at(0.0)
+    episode = StillPerson(_spec(), CFG, _v2(), person=person)
+    start = core.standoff_pose(person, 0.0, 0.3, 0.0, CFG)
+    end = core.standoff_pose(person, 0.0, 0.9, 0.0, CFG)
+    episode.base = start
+
+    episode._mpc_move(end, 5.0)
+
+    # Held while under the stop distance (all of it here): the base never reaches the end.
+    assert episode.base == start
+
+
+def _wait_episode(facing_deg, turn_deg, rechoices=0):
+    chosen_for = _person_at(facing_deg)
+    standoff = next(s for s in core.candidates(chosen_for, CFG)
+                    if (round(math.degrees(s.bearing)), s.distance) == (60, 0.7))
+    episode = StillPerson(_spec(), CFG, _v2(), person=_person_at(facing_deg + turn_deg))
+    episode.standoff, episode.rechoices = standoff, rechoices
+    episode.facing_at_choice = chosen_for.facing
+    return episode, standoff
+
+
+def _wait(episode, seconds):
+    """Answer WAIT at the pre-standoff for `seconds`; the loop's answer and time, or None."""
+    loop, start = episode._await_hand(), episode.now
+    try:
+        point = next(loop)
+        while episode.now - start < seconds - 1e-9:
+            assert point.kind == sim.WAIT_POINT
+            point = loop.send(core.WAIT)
+    except StopIteration as done:
+        return done.value, episode.now - start
+    return None
+
+
+def test_a_standoff_made_non_free_by_a_30_deg_turn_is_rechosen_after_the_hold():
+    episode, standoff = _wait_episode(30.0, 30.0)
+    assert not core.is_free(standoff.pose, episode.measured, CFG)
+
+    answer, waited = _wait(episode, 5.0)
+
+    assert answer == sim.RECHOOSE
+    assert waited == pytest.approx(core.NON_FREE_HOLD_SEC)
+
+
+def test_a_free_standoff_or_no_rechoice_left_asks_the_decisions():
+    free, _ = _wait_episode(30.0, 0.0)
+    spent, _ = _wait_episode(30.0, 30.0, rechoices=CFG.max_rechoices)
+
+    for episode in (free, spent):
+        assert _wait(episode, 2.0) is None  # still waiting: the decisions answer
+
+
+class Flicker(StillPerson):
+    """The measured person turned on every other tick only (noise, not a turn)."""
+
+    def _sample(self):
+        super()._sample()
+        if getattr(self, "turned", None) is not None and self.ticks % 2:
+            self.measured = self.turned
+
+
+def test_a_standoff_non_free_on_some_polls_only_is_not_rechosen():
+    episode, standoff = _wait_episode(30.0, 0.0)
+    flicker = Flicker(_spec(), CFG, _v2(), person=_person_at(30.0))
+    flicker.turned = _person_at(60.0)
+    flicker.standoff, flicker.facing_at_choice = standoff, math.radians(30.0)
+
+    assert _wait(flicker, 3.0) is None
+
+
+def test_a_route_via_a_fallback_heading_costs_the_two_waypoint_planning_time():
+    episode = sim.KinematicEpisode(_spec(), CFG, _v2())
+    t = sim.SimTiming()
+    start, goal = sim.NAV_AWAY_POSE, (0.9, -2.1, 1.86)
+
+    fallback = episode._plan_sec(start, goal, ((0.54, -2.1, 3 * math.pi / 4), goal))
+    default = episode._plan_sec(start, goal, ((0.54, -2.1, start[2]), goal))
+
+    assert fallback == t.plan_two_waypoint_sec and default == t.plan_one_waypoint_sec

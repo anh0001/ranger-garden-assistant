@@ -84,7 +84,7 @@ reward:
   delivered: 1.0               # handover, set_down
   failed: -1.0                 # timeout, no_route, no_standoff, failed
   stopped: -2.0                # a hard-limit stop is worse than not delivering
-  outside_70_per_sec: -0.02    # the primary measure: its 2 s threshold costs 0.04
+  outside_70_per_sec: -0.02    # the primary measure (Stage 1b: delivery_outside_70_sec): 2 s costs 0.04
   waiting_per_sec: -0.02       # the WAIT phase: 0.5 s costs 0.01
   duration_per_sec: -0.002     # 5 s costs 0.01
   person_reach_per_m: -0.33    # at a handover: 0.03 m costs 0.01

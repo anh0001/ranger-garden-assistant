@@ -744,3 +744,46 @@ def test_a_missing_or_malformed_weights_file_fails_at_start(make_node, tmp_path,
 
     with pytest.raises(ValueError, match="policy weights"):
         make_node(policy_weights=str(path))
+
+
+# ---- Stage 1b: a standoff the person's turn made non-free is re-chosen -----------------------
+
+
+def _standoff_60_07(facing_deg):
+    person = core.PersonState(*PERSON_XY, math.radians(facing_deg), (0.0, 0.0, 0.0), False,
+                              False, 0.0)
+    return next(s for s in core.candidates(person, CFG)
+                if (round(math.degrees(s.bearing)), s.distance) == (60, 0.7))
+
+
+@pytest.mark.parametrize("turn_deg, rechoices, expected, at", [
+    # Turned under rechoose_facing, the standoff not free: re-chosen after the hold.
+    (30.0, 0, baseline.RECHOOSE, core.NON_FREE_HOLD_SEC),
+    (0.0, 0, core.OFFER, 2.0),  # still free: the decisions offer to the hand at 2 s
+    (30.0, CFG.max_rechoices, core.OFFER, 2.0),  # no re-choice left: the decisions answer
+])
+def test_the_wait_rechooses_when_the_standoff_is_no_longer_free(recorded, turn_deg, rechoices,
+                                                                expected, at):
+    world = _World(facing_deg=30.0 + turn_deg, extend_at=2.0)
+    node, _, _ = recorded(world)
+    episode = node._episode
+    episode.standoff, episode.rechoices = _standoff_60_07(30.0), rechoices
+    episode.facing_at_choice = math.radians(30.0)
+    assert math.radians(turn_deg) < CFG.rechoose_facing  # the facing check alone would offer
+
+    assert node.await_hand(episode) == expected
+    assert world.t == pytest.approx(at, abs=SPIN_SEC)
+
+
+def test_a_standoff_non_free_on_some_polls_only_is_not_rechosen(recorded):
+    world = _World(facing_deg=30.0, extend_at=2.0)
+
+    def flicker(w):  # turned on every other poll: noise, not a turn
+        w.facing = math.radians(60.0 if round(w.t / SPIN_SEC) % 2 else 30.0)
+
+    world.on_spin.append(flicker)
+    node, _, _ = recorded(world)
+    episode = node._episode
+    episode.standoff, episode.facing_at_choice = _standoff_60_07(30.0), math.radians(30.0)
+
+    assert node.await_hand(episode) == core.OFFER

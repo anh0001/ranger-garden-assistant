@@ -8,6 +8,8 @@ See docs/sim_handover_policy.md ("The fidelity gate").
   python3 src/ranger_sim/tools/fit_handover_sim.py check --out /tmp/gate.md --jobs 8
   python3 src/ranger_sim/tools/fit_handover_sim.py check --results ~/.ros/handover_results/stage0_5
   python3 src/ranger_sim/tools/fit_handover_sim.py fixture
+  python3 src/ranger_sim/tools/fit_handover_sim.py survey-fixture
+  python3 src/ranger_sim/tools/fit_handover_sim.py check-survey --out /tmp/survey.md
 
 fixture  writes the 204 final Gazebo rows of rule versions 1 and 2 (the
          result directories CHUNKS, in that order, through
@@ -23,6 +25,15 @@ check    plays rule versions 1 and 2 through the simulator on the 34
          conditions x 3 repetitions with Gazebo's seeds and compares with the
          final Gazebo rows (the fixture, or --results): exit 0 when all four
          rules pass, 1 otherwise
+survey-fixture  (Stage 1b) replays the four bags of the Stage 0.5 scan survey
+         (rule version 1, facings 0, 30, 60, 90 deg, right hand; the only Gazebo
+         data with a base trajectory) through EpisodeMetrics and writes
+         test/data/handover_stage0_5_survey_delivery.csv; exit 1 when a
+         replayed time_outside_70_sec is more than SURVEY_SELF_CHECK_SEC off
+         the survey row's (the replay does not reproduce the recorder)
+check-survey  plays the four episodes with rule version 1 (repetition 0) and
+         compares delivery_outside_70_sec: exit 0 when each is within
+         SURVEY_MAX_ERROR_SEC of Gazebo's
 
 The four rules (the plan's go / no-go before any training):
   outcomes        agreement of at least 0.95 over the final rows, per version
@@ -36,8 +47,11 @@ The four rules (the plan's go / no-go before any training):
                   locked threshold the simulator has the same sign, else its
                   difference is under the threshold too
 
-The episode logs are wall time (the sim ran at about 0.995 of real time).
-Reads files only. Simulation results only.
+The episode logs are wall time (the sim ran at about 0.995 of real time). The
+replay's clock is the messages' header stamps (sim time, the recorder's own
+clock); a phase, which has no stamp, takes the last stamp plus the receive
+time since it. The bags are opened read-only (sqlite3 mode=ro). Reads files
+only. Simulation results only.
 """
 
 import argparse
@@ -76,6 +90,15 @@ STANDOFF = re.compile(r"^standoff: bearing (-?\d+) deg, (\d+\.\d+) m")
 LEG_START = re.compile(r"^(?!MPC)(.+?) -> (\(-?\d+\.\d+, -?\d+\.\d+, -?\d+ deg\))$")
 LEG_END = re.compile(r"^(.+?): base at (\(-?\d+\.\d+, -?\d+\.\d+, -?\d+ deg\))$")
 PRE_LEG = "drive to the pre-standoff"
+# Stage 1b: the scan survey (docs/sim_handover_policy.md, "Stage 1b").
+SURVEY_ROOT = RESULTS_ROOT / "scan_survey"
+SURVEY_FIXTURE = PKG / "test" / "data" / "handover_stage0_5_survey_delivery.csv"
+SURVEY_EPISODES = (4, 12, 20, 28)
+SURVEY_COLUMNS = ("episode_id", "rule_version", "repetition", "seed", "facing_deg", "hand_side",
+                  "time_outside_70_sec", "replayed_time_outside_70_sec",
+                  "delivery_outside_70_sec", "delivery_window_sec")
+SURVEY_SELF_CHECK_SEC = 0.3
+SURVEY_MAX_ERROR_SEC = 2.0
 
 
 def _load(name: str, path: Path):
@@ -86,12 +109,14 @@ def _load(name: str, path: Path):
 
 
 analyze = _load("analyze_handover_results", PKG / "tools" / "analyze_handover_results.py")
+survey = _load("handover_survey", PKG / "tools" / "handover_survey.py")  # Stage 1b: the bags
+open_read_only = survey.open_read_only
 simbatch = _load("run_handover_sim_batch", PKG / "tools" / "run_handover_sim_batch.py")
 sim = simbatch.sim
 core = sim.core
 CFG = core.default_config()
 # The Gazebo rows have Stage 0.5's 40 columns: the fixture keeps exactly those.
-FIXTURE_COLUMNS = sim.metrics_model.COLUMNS[:-len(sim.metrics_model.STAGE_1_COLUMNS)]
+FIXTURE_COLUMNS = sim.metrics_model.STAGE_0_5_COLUMNS
 LOWER_M = CFG.place_hover_height - CFG.place_tcp_height
 
 
@@ -578,6 +603,83 @@ def simulate(jobs: int, timing=None) -> dict:
     return rows
 
 
+# ---- Stage 1b: the scan survey's bags -----------------------------------------------------------
+
+
+def detach_offset(events: list[tuple[float, str]]) -> float:
+    """Wall seconds from the log's `phase RELEASE` to the detach line after it."""
+    offset = _span(events, "phase RELEASE", "grasp -> release")
+    if offset is None:
+        raise ValueError("the log has no RELEASE phase followed by a detach line")
+    return offset
+
+
+def survey_rows(root: Path = SURVEY_ROOT) -> list[dict]:
+    """Replay each survey bag; return the fixture's rows (survey row and replay side by side)."""
+    gazebo = {r["episode_id"]: r for r in read_fixture(root / "episodes.csv")}
+    rows = []
+    for episode in map(str, SURVEY_EPISODES):
+        row = gazebo[episode]
+        offset = detach_offset(log_events((root / f"episode_{episode}.log").read_text()))
+        messages = survey.bag_messages(root / f"bag_{episode}" / f"bag_{episode}_0.db3")
+        values = survey.replay(messages, offset, sim.metrics_model.EpisodeMetrics(CFG),
+                               core.PersonState).values
+        rows.append({
+            **{key: row[key] for key in SURVEY_COLUMNS[:7]},
+            "replayed_time_outside_70_sec": round(values["time_outside_70_sec"], 4),
+            "delivery_outside_70_sec": round(values["delivery_outside_70_sec"], 4),
+            "delivery_window_sec": round(values["delivery_window_sec"], 4)})
+    return rows
+
+
+def self_check(rows: list[dict]) -> list[str]:
+    """Return the episodes whose replayed time_outside_70_sec is off the survey row's."""
+    return [f"episode {r['episode_id']}: replayed {r['replayed_time_outside_70_sec']} s, "
+            f"survey {r['time_outside_70_sec']} s" for r in rows
+            if abs(float(r["replayed_time_outside_70_sec"]) - float(r["time_outside_70_sec"]))
+            > SURVEY_SELF_CHECK_SEC]
+
+
+def write_rows(rows: list[dict], path: Path, columns: tuple) -> None:
+    """Write `rows` (their `columns`) to a CSV."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({key: row[key] for key in columns})
+
+
+def simulate_survey(jobs: int, timing=None) -> dict:
+    """Play the survey's episodes with rule version 1 (repetition 0); rows by episode id."""
+    specs = simbatch.select_specs("baseline", "rule1", [0], only=list(SURVEY_EPISODES))
+    rows = simbatch.run_specs(specs, "rule1", jobs, timing)
+    return {str(r["episode_id"]): _text(r) for r in rows}
+
+
+def survey_rule(gazebo: list[dict], simulated: dict) -> RuleResult:
+    """Check the simulator's delivery measure within SURVEY_MAX_ERROR_SEC of Gazebo's."""
+    lines = ["| episode | facing (deg) | Gazebo (s) | simulator (s) | difference (s) | "
+             "window Gazebo / simulator (s) | simulator outcome | verdict |",
+             "|---|---|---|---|---|---|---|---|"]
+    passed = True
+    for row in gazebo:
+        mine = simulated.get(row["episode_id"])
+        if mine is None:
+            passed = False
+            lines.append(f"| {row['episode_id']} | {row['facing_deg']} | | | | | not played | "
+                         "FAIL |")
+            continue
+        a, b = float(row["delivery_outside_70_sec"]), float(mine["delivery_outside_70_sec"])
+        ok = abs(b - a) <= SURVEY_MAX_ERROR_SEC
+        passed &= ok
+        lines.append(f"| {row['episode_id']} | {row['facing_deg']} | {a:.2f} | {b:.2f} | "
+                     f"{b - a:+.2f} | {float(row['delivery_window_sec']):.1f} / "
+                     f"{float(mine['delivery_window_sec']):.1f} | {mine['outcome']} | "
+                     f"{_verdict(ok)} |")
+    return RuleResult("delivery measure", passed, lines)
+
+
 def render_gate(results: list[RuleResult], source: str) -> str:
     """Return the gate's markdown report."""
     passed = all(r.passed for r in results)
@@ -606,12 +708,43 @@ def _parser() -> argparse.ArgumentParser:
                        help="read the Gazebo rows from result directories (default: fixture)")
     check.add_argument("--out", type=Path, default=None, help="markdown file to write")
     check.add_argument("--jobs", type=int, default=8)
+    survey = commands.add_parser("survey-fixture", help="replay the scan survey's bags")
+    survey.add_argument("--survey", type=Path, default=SURVEY_ROOT)
+    survey.add_argument("--out", type=Path, default=SURVEY_FIXTURE)
+    check_survey = commands.add_parser("check-survey",
+                                       help="the delivery measure against the survey")
+    check_survey.add_argument("--out", type=Path, default=None, help="markdown file to write")
+    check_survey.add_argument("--jobs", type=int, default=4)
     return parser
+
+
+def _survey_command(args: argparse.Namespace) -> int:
+    if args.command == "survey-fixture":
+        rows = survey_rows(args.survey.expanduser())
+        failures = self_check(rows)
+        for line in failures:
+            print(f"self-check failed: {line}", file=sys.stderr)
+        if failures:
+            return 1
+        write_rows(rows, args.out, SURVEY_COLUMNS)
+        print(f"{len(rows)} replayed survey episodes -> {args.out}")
+        return 0
+    result = survey_rule(read_fixture(SURVEY_FIXTURE), simulate_survey(args.jobs))
+    text = render_gate([result], str(SURVEY_FIXTURE.relative_to(PKG))).replace(
+        "# Fidelity gate of the kinematic simulator",
+        "# The delivery measure against the Gazebo scan survey")
+    if args.out is not None:
+        args.out.expanduser().parent.mkdir(parents=True, exist_ok=True)
+        args.out.expanduser().write_text(text)
+    print(text)
+    return 0 if result.passed else 1
 
 
 def main(argv: Optional[list[str]] = None) -> int:
     """Run one command; check returns 1 when a rule fails."""
     args = _parser().parse_args(argv)
+    if args.command in ("survey-fixture", "check-survey"):
+        return _survey_command(args)
     if args.command == "fixture":
         rows = final_gazebo_rows(args.results.expanduser())
         write_fixture(rows, args.out)

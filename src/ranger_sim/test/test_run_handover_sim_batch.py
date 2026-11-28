@@ -88,14 +88,56 @@ def test_an_existing_results_file_is_refused(tmp_path):
 # ---- the test sets and the policy decider (Stage 1, Task 10) ------------------------------
 
 
-def test_set_a_plays_each_condition_idle_and_occupied():
+def test_set_a_plays_each_condition_with_the_flag_that_agrees_with_the_hand():
+    # Changed by design in Stage 1b: set A was every condition idle and occupied (204).
     specs = simbatch.select_specs("A", "rule4")
 
-    assert len(specs) == 204
-    assert sum(s.settings.occupied for s in specs) == 102
+    assert len(specs) == 102
+    assert all(s.settings.occupied == (not s.settings.hand_extends) for s in specs)
     assert {s.info.test_set for s in specs} == {"A"}
     assert {s.info.rule_version for s in specs} == {4}
     assert not any(s.settings.extend_from_occupied for s in specs)  # the hand: the condition
+    assert all(s.occupied_error_prob == 0.0 for s in specs)  # no misreading
+
+
+def test_the_stress_set_has_the_disagreeing_flags_paired_one_to_one_with_set_a():
+    agreeing = simbatch.select_specs("A", "rule2")
+    stress = simbatch.select_specs("A_stress", "rule2")
+
+    assert len(stress) == 102
+    assert all(s.settings.occupied == s.settings.hand_extends for s in stress)
+    assert {s.info.test_set for s in stress} == {"A_stress"}
+
+    def key(spec):
+        return spec.info.episode_id, spec.seed, spec.info.repetition
+
+    assert [key(s) for s in stress] == [key(s) for s in agreeing]
+
+
+def test_set_b_is_unchanged():
+    specs = simbatch.select_specs("B", "rule2")
+
+    assert [s.seed for s in specs] == [s.seed for s in simbatch.envs.test_set_b()]
+    assert len(specs) == 1000
+
+
+def test_a_label_names_a_policys_rows(tmp_path):
+    weights = tmp_path / "seed0" / "policy.npz"
+    weights.parent.mkdir()
+    simbatch.policy.save_weights(weights, simbatch.policy.random_weights(0), {})
+
+    simbatch.main(["--set", "A", "--decisions", f"policy:{weights}", "--only", "4",
+                   "--label", "stage1b_seed0", "--out", str(tmp_path / "out")])
+
+    assert {r["policy"] for r in _rows(tmp_path / "out")} == {"stage1b_seed0"}
+
+
+@pytest.mark.parametrize("decider, label", [("rule2", "stage1b_seed0"),
+                                            ("policy:x.npz", "rule2_copy"),
+                                            ("policy:x.npz", "")])
+def test_a_label_is_refused_for_a_rule_or_a_rule_like_name(decider, label):
+    with pytest.raises(ValueError, match="label"):
+        simbatch.row_label(decider, label)
 
 
 def test_set_b_is_the_environments_fixed_set_with_the_policys_name(tmp_path):
@@ -118,10 +160,11 @@ def test_a_policy_plays_and_names_its_rows(tmp_path):
                    "--out", str(tmp_path / "out")])
 
     rows = _rows(tmp_path / "out")
-    assert len(rows) == 6  # 3 repetitions x idle, occupied
+    # Changed by design in Stage 1b: 3 repetitions with the flag that agrees (was x 2 flags).
+    assert len(rows) == 3
     assert {r["policy"] for r in rows} == {"random"} and {r["backend"] for r in rows} == {
         "kinematic"}
-    assert sorted(r["occupied"] for r in rows) == ["0", "0", "0", "1", "1", "1"]
+    assert {(r["hand_extends"], r["occupied"]) for r in rows} == {("1", "0")}
 
 
 def test_a_bad_weights_file_fails_before_any_episode(tmp_path):

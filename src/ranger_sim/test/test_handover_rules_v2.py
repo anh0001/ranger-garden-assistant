@@ -208,6 +208,9 @@ def test_the_two_waypoint_search_is_capped(monkeypatch):
     monkeypatch.setattr(core, "_route_free", no_middle_leg)
 
     monkeypatch.setattr(core, "MAX_MIDDLE_LEGS", 50)
+    # Changed by design in Stage 1b: the default searches only. The fallback headings would
+    # find a one-waypoint route here (at 135 deg); test_handover_core tests them.
+    monkeypatch.setattr(core, "ROUTE_FALLBACK_YAWS", ())
 
     assert v2.RuleDecisionsV2(CFG).plan_route(FACING_CHANGE_START, goal, _person(45.8)) is None
     assert sum(checked) == 50

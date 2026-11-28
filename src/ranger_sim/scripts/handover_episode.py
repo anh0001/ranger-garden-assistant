@@ -21,12 +21,18 @@ against the Gazebo rows before anything is trained on it.
   run_episode()             any Decisions object answers them, as
       handover_baseline.py asks: the rule versions, a learned policy
   route_view_times()        the in-view times along a route (the geometric best)
+  route_delivery_time()     the delivery measure's twin along a route (Stage 1b)
   shifted_config()          the chair and the table moved as one rigid group
 
 The measured person goes to the decisions and the speed scale, the true one
-to the metrics. Hard limits are outcomes only: a measured footprint
-clearance under stop_distance during a scripted leg stops the base until the
-leg's drive timeout and the episode ends `stopped`. The pick is not
+to the metrics. Hard limits are outcomes only: on every tick of a scripted
+leg or of the MPC's move whose measured footprint clearance is under
+stop_distance the base stands (handover_safety's scale 0, recomputed each
+tick, Stage 1b); a leg that has not arrived by its drive timeout fails, and
+the episode ends `stopped` when the safety state is a stop. At the
+pre-standoff a standoff non-free on every poll for core.NON_FREE_HOLD_SEC
+(the person's turn made it so) is re-chosen while re-choices are left
+(Stage 1b, as handover_baseline.await_hand). The pick is not
 simulated (the clock starts at AWAY; the metrics window opens at TRANSIT);
 the height cap, the watchdog, the jump hold and the scan check are not
 modelled; columns the simulator cannot measure stay empty or zero.
@@ -451,6 +457,19 @@ class KinematicEpisode:
             return 0.0
         return float(self.motion.request_scale(clearance))
 
+    def _hold(self) -> None:
+        """One tick with the base held (handover_safety's scale 0): the STOP edge once."""
+        if not self._stopped:
+            self._stopped = True
+            self.metrics.on_safety_state(STOP_REASON)
+        self._stand(self._t.tick_sec)
+
+    def _clear(self) -> None:
+        """Take a tick with a scale again: the OK edge after a stop."""
+        if self._stopped:
+            self._stopped = False
+            self.metrics.on_safety_state("OK")
+
     def _leg(self, target: Pose2D) -> bool:
         """Drive one scripted leg; False when it did not arrive within drive_timeout_sec."""
         leg, t = ScriptedLeg(target, self._t), self._t
@@ -460,12 +479,10 @@ class KinematicEpisode:
                 self._speed = self._yaw_rate = 0.0
                 return True
             scale = self._scale()
-            if scale <= 0.0:
-                if not self._stopped:
-                    self._stopped = True
-                    self.metrics.on_safety_state(STOP_REASON)
-                self._stand(deadline - self.now)
-                return False
+            if scale <= 0.0:  # recomputed every tick, as handover_safety does
+                self._hold()
+                continue
+            self._clear()
             self.base, self._speed, self._yaw_rate = leg.advance(self.base, scale, t.tick_sec)
             self._tick()
         return False
@@ -474,6 +491,8 @@ class KinematicEpisode:
         t = self._t
         if legs is None or len(legs) >= 3:
             return t.plan_two_waypoint_sec
+        if len(legs) == 2 and legs[0][2] not in (start[2], goal[2]):
+            return t.plan_two_waypoint_sec  # a fallback heading: both searches ran first
         if len(legs) == 2 or not core.direct_free(start, goal, self.measured, self.cfg):
             return t.plan_one_waypoint_sec  # a waypoint, or rule version 1's failed search
         return t.plan_direct_sec
@@ -508,9 +527,15 @@ class KinematicEpisode:
         return chosen
 
     def _await_hand(self) -> Generator[DecisionPoint, Answer, str]:
-        start = self.now
+        start, non_free_since = self.now, None
         while self.now - start < HAND_WAIT_LIMIT_SEC:
             self.waited_sec = self.now - start
+            if self.rechoices < self.cfg.max_rechoices:
+                non_free_since = _non_free_since(non_free_since, self.now, core.is_free(
+                    self.standoff.pose, self.measured, self.cfg))
+                if non_free_since is not None \
+                        and self.now - non_free_since >= core.NON_FREE_HOLD_SEC - 1e-9:
+                    return RECHOOSE  # non-free on every poll since: the person turned
             answer = yield self._point(WAIT_POINT)
             if answer in (RECHOOSE, core.OFFER, core.PLACE):
                 return answer
@@ -539,9 +564,24 @@ class KinematicEpisode:
 
     # ---- the MPC and the retreat ------------------------------------------------------------
     def _mpc_move(self, end: Pose2D, seconds: float) -> None:
+        """
+        Move the base as the MPC does: straight to `end` in `seconds`, held when stopped.
+
+        A tick whose measured clearance at the current pose is under
+        stop_distance keeps the base (the governed gate sends zeros); the move
+        still lasts `seconds`, so held ticks end it short of `end`.
+        """
         start, n = self.base, max(1, int(round(seconds / self._t.tick_sec)))
-        for i in range(1, n + 1):
-            f = i / n
+        moved = 0
+        for _ in range(n):
+            clearance = core.footprint_clearance(self.base, self.cfg.footprint, self.measured,
+                                                 self.cfg)
+            if clearance < self.cfg.stop_distance:
+                self._hold()
+                continue
+            self._clear()
+            moved += 1
+            f = moved / n
             pose = (start[0] + f * (end[0] - start[0]), start[1] + f * (end[1] - start[1]),
                     end[2])
             self._speed = math.dist(pose[:2], self.base[:2]) / self._t.tick_sec
@@ -598,6 +638,7 @@ class KinematicEpisode:
         self._set_phase(RELEASE)
         self._stand(self._t.release_sec)
         self._detached = True
+        self.metrics.on_release(self.now)  # no TCP here: the delivery measure ends now
         return SET_DOWN if place else HANDOVER
 
     def _retreat(self) -> Optional[str]:
@@ -651,6 +692,13 @@ class KinematicEpisode:
         return self._end(outcome)
 
 
+def _non_free_since(since: Optional[float], now: float, free: bool) -> Optional[float]:
+    """Return the time of the first non-free poll of the current run, or None while free."""
+    if free:
+        return None
+    return now if since is None else since
+
+
 def answer_of(decisions: core.Decisions, point: DecisionPoint) -> Answer:
     """Return the answer handover_baseline.py gets from `decisions` at `point`, in its order."""
     if point.kind == CHOOSE:
@@ -681,17 +729,23 @@ def run_episode(spec: EpisodeSpec, decisions: DecisionsLike, cfg: core.HandoverC
 # ---- the geometric twin of the view metrics ---------------------------------------------------
 
 
-def _outside(person, pose, dt, cfg, totals) -> None:
-    if math.dist(pose[:2], (person.x, person.y)) > metrics_model.VIEW_RADIUS_M:
-        return
-    off = abs(core.bearing(person, pose[:2]))
-    totals[0] += dt if off > cfg.view_comfort else 0.0
-    totals[1] += dt if off > cfg.view_limit else 0.0
-
-
 def _scale_at(pose, person, cfg) -> float:
     clearance = core.footprint_clearance(pose, cfg.footprint, person, cfg)
     return core.speed_scale(clearance, cfg.ramp)
+
+
+def _route_samples(person: core.PersonState, start: Pose2D, legs: tuple,
+                   cfg: core.HandoverConfig):
+    """(pose, seconds) along the legs: each turn in place, then each controller path step."""
+    here = start
+    for leg in legs:
+        turn = abs(core.wrap_angle(leg[2] - here[2]))
+        yield here, turn / (GATE_YAW_RATE_RPS * _scale_at(here, person, cfg))
+        points = core.controller_path(here[:2], leg[:2], leg[2])
+        for a, b in zip(points, points[1:]):
+            pose = (b[0], b[1], leg[2])
+            yield pose, math.dist(a, b) / (GATE_SPEED_MPS * _scale_at(pose, person, cfg))
+        here = leg
 
 
 def route_view_times(person: core.PersonState, start: Pose2D, legs: tuple,
@@ -702,15 +756,32 @@ def route_view_times(person: core.PersonState, start: Pose2D, legs: tuple,
     Within view_radius of the torso axis, along core.controller_path at the
     gate's speed x the ramp, turns at its yaw rate x the ramp, no waiting.
     """
-    totals, here = [0.0, 0.0], start
-    for leg in legs:
-        turn = abs(core.wrap_angle(leg[2] - here[2]))
-        _outside(person, here, turn / (GATE_YAW_RATE_RPS * _scale_at(here, person, cfg)),
-                 cfg, totals)
-        points = core.controller_path(here[:2], leg[:2], leg[2])
-        for a, b in zip(points, points[1:]):
-            pose = (b[0], b[1], leg[2])
-            speed = GATE_SPEED_MPS * _scale_at(pose, person, cfg)
-            _outside(person, pose, math.dist(a, b) / speed, cfg, totals)
-        here = leg
+    totals = [0.0, 0.0]
+    for pose, dt in _route_samples(person, start, legs, cfg):
+        if math.dist(pose[:2], (person.x, person.y)) > metrics_model.VIEW_RADIUS_M:
+            continue
+        off = abs(core.bearing(person, pose[:2]))
+        totals[0] += dt if off > cfg.view_comfort else 0.0
+        totals[1] += dt if off > cfg.view_limit else 0.0
     return totals[0], totals[1]
+
+
+def route_delivery_time(person: core.PersonState, start: Pose2D, legs: tuple,
+                        cfg: core.HandoverConfig,
+                        radius: float = metrics_model.DELIVERY_RADIUS_M) -> float:
+    """
+    Time outside view_limit along the legs from the first sample within `radius` on.
+
+    The twin of the recorder's delivery measure (Stage 1b): route_view_times'
+    samples, counted at any distance once one came within `radius` of the
+    torso axis; no waiting and no MPC reach (a lower bound).
+    """
+    total, started = 0.0, False
+    for pose, dt in _route_samples(person, start, legs, cfg):
+        if not started:
+            if math.dist(pose[:2], (person.x, person.y)) > radius:
+                continue
+            started = True
+        if abs(core.bearing(person, pose[:2])) > cfg.view_limit:
+            total += dt
+    return total

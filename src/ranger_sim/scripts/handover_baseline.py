@@ -162,6 +162,7 @@ class Episode:
     waited_sec: float = 0.0
     target: Optional[tuple[core.Point3, float]] = None  # the delivery target and its yaw
     place_available: bool = False  # at the last choice, a free standoff reached the table
+    rechoose_reason: str = ""  # Stage 1b: why await_hand re-chose, when not the facing
 
 
 @dataclasses.dataclass
@@ -431,9 +432,23 @@ class HandoverBaseline(reach.WbmpcReachDemo):
             self.get_logger().info("[plan-only] would wait for the hand (offer assumed)")
             return core.OFFER
         start, deadline = self._clock_sec(), time.time() + HAND_WAIT_WALL_SEC
+        non_free_since = None
         while rclpy.ok() and time.time() < deadline:
             person = self.person()
-            episode.waited_sec = self._clock_sec() - start
+            now = self._clock_sec()
+            episode.waited_sec = now - start
+            if person is not None and episode.rechoices < self.cfg.max_rechoices:
+                # Stage 1b: a turn under rechoose_facing can still make the standoff non-free;
+                # re-chosen when non-free on every poll for NON_FREE_HOLD_SEC (noise flickers).
+                if core.is_free(episode.standoff.pose, person, self.cfg):
+                    non_free_since = None
+                elif non_free_since is None:
+                    non_free_since = now
+                if (non_free_since is not None
+                        and now - non_free_since >= core.NON_FREE_HOLD_SEC - 1e-9):
+                    self.get_logger().info("the standoff is no longer free")
+                    episode.rechoose_reason = "the standoff is no longer free"
+                    return RECHOOSE
             if person is not None and self.decisions.should_rechoose(
                     episode.facing_at_choice, person.facing, episode.rechoices):
                 return RECHOOSE
@@ -547,7 +562,9 @@ class HandoverBaseline(reach.WbmpcReachDemo):
             if answer == RECHOOSE or (answer == core.PLACE and not standoff.place_ok):
                 episode.rechoices += 1
                 episode.need_place = episode.need_place or answer == core.PLACE
-                why = "the facing changed" if answer == RECHOOSE else "the table is needed"
+                why = ((episode.rechoose_reason or "the facing changed") if answer == RECHOOSE
+                       else "the table is needed")
+                episode.rechoose_reason = ""
                 self.get_logger().info(f"re-choosing the standoff ({episode.rechoices}): {why}")
                 continue
             return answer

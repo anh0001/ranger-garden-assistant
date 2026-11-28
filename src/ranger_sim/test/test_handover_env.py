@@ -122,8 +122,11 @@ def test_an_episodes_rewards_sum_to_its_rows_return(played):
 
 
 def test_the_episode_return_of_a_row():
-    row = {"outcome": "handover", "time_outside_70_sec": "10.0", "waiting_sec": "2.0",
-           "duration_sec": "100.0", "person_reach_m": "0.3"}
+    # Changed by design in Stage 1b: the view term is delivery_outside_70_sec (Stage 1's
+    # time_outside_70_sec, here 99 s, no longer counts).
+    row = {"outcome": "handover", "delivery_outside_70_sec": "10.0",
+           "time_outside_70_sec": "99.0", "waiting_sec": "2.0", "duration_sec": "100.0",
+           "person_reach_m": "0.3"}
 
     expected = 1.0 - 0.02 * 10.0 - 0.02 * 2.0 - 0.002 * 100.0 - 0.33 * 0.3
     assert envs.episode_return(row) == pytest.approx(expected)
@@ -208,3 +211,14 @@ def test_rigid_shifts_keep_the_facing_0_choice(dx, dy):
         person, core.candidates(person, shifted), False)
 
     assert (round(math.degrees(chosen.bearing)), chosen.distance) == (-60, 0.7)
+
+
+def test_the_view_cost_is_the_delivery_measure():
+    assert envs.VIEW_COST_COLUMN == "delivery_outside_70_sec"
+
+
+def test_the_env_observes_with_the_current_observation_version():
+    env = envs.HandoverEnv()
+    env.reset(options={"spec": _specs()[0]})
+
+    assert env._observer.observation_version == policy.OBSERVATION_VERSION == 2

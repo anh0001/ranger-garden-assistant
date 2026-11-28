@@ -42,6 +42,11 @@ person_torso_radius, while the TCP is below person_shoulder_height) and
 viol_tcp_contact_sec (that value <= 0); scan_stops (OK -> STOP: scan...
 edges). An existing file with another header is refused.
 
+Stage 1b appends delivery_outside_70_sec and delivery_window_sec (the time
+outside view_limit over the whole delivery, from the first base pose within
+delivery_radius of the torso axis to the detach; handover_metrics.py defines
+them).
+
 success: outcome handover or set_down and the four violation columns zero
 (viol_tcp_contact_sec is reported, not part of success).
 A FAILED: phase is outcome `stopped` while handover_safety reports STOP,
@@ -87,12 +92,15 @@ person_model = _load_sibling("handover_person")
 core = _metrics.core
 RATE_HZ, MOVING_SPEED_MPS = _metrics.RATE_HZ, _metrics.MOVING_SPEED_MPS
 VIEW_RADIUS_M, CLOSING_RADIUS_M = _metrics.VIEW_RADIUS_M, _metrics.CLOSING_RADIUS_M
+DELIVERY_RADIUS_M = _metrics.DELIVERY_RADIUS_M
 PLACE_TOLERANCE_M, STILL_HOLD_SEC = _metrics.PLACE_TOLERANCE_M, _metrics.STILL_HOLD_SEC
 MAX_STEP_SEC, DEFAULT_RESULTS_DIR = _metrics.MAX_STEP_SEC, _metrics.DEFAULT_RESULTS_DIR
 TRANSIT, APPROACH, WAIT = _metrics.TRANSIT, _metrics.APPROACH, _metrics.WAIT
+RETREAT = _metrics.RETREAT
 DONE, FAILED, SUCCESSES = _metrics.DONE, _metrics.FAILED, _metrics.SUCCESSES
 STAGE_0_COLUMNS, COLUMNS = _metrics.STAGE_0_COLUMNS, _metrics.COLUMNS
 STAGE_1_COLUMNS, BACKENDS = _metrics.STAGE_1_COLUMNS, _metrics.BACKENDS
+STAGE_0_5_COLUMNS, STAGE_1B_COLUMNS = _metrics.STAGE_0_5_COLUMNS, _metrics.STAGE_1B_COLUMNS
 SCAN_STOP, MIN_STEP_FRACTION = _metrics.SCAN_STOP, _metrics.MIN_STEP_FRACTION
 VIOLATIONS = _metrics.VIOLATIONS
 EpisodeInfo, check_info, Limits = _metrics.EpisodeInfo, _metrics.check_info, _metrics.Limits
@@ -149,6 +157,7 @@ class HandoverRecorder(Node):
             "view_radius": p("view_radius", VIEW_RADIUS_M).value,
             "closing_radius": p("closing_radius", CLOSING_RADIUS_M).value,
             "place_tolerance": p("place_tolerance", PLACE_TOLERANCE_M).value,
+            "delivery_radius": p("delivery_radius", DELIVERY_RADIUS_M).value,
         }
         for name, value in positive.items():
             if not value > 0.0:
@@ -182,7 +191,8 @@ class HandoverRecorder(Node):
         check_results_file(self._path)  # at start, not after the episode
         self._metrics = EpisodeMetrics(cfg, Limits(
             positive["moving_speed"], positive["view_radius"], positive["closing_radius"],
-            positive["place_tolerance"], 1.0 / positive["rate"]))
+            positive["place_tolerance"], 1.0 / positive["rate"],
+            delivery_radius=positive["delivery_radius"]))
         return 1.0 / positive["rate"]
 
     def _now(self) -> float:
@@ -210,7 +220,7 @@ class HandoverRecorder(Node):
                               math.hypot(twist.linear.x, twist.linear.y), twist.angular.z)
 
     def _on_grasp(self, msg: String) -> None:
-        self._metrics.on_grasp_state(msg.data)
+        self._metrics.on_grasp_state(msg.data, self._now())
 
     def _on_phase(self, msg: String) -> None:
         self._metrics.on_phase(msg.data, self._now())

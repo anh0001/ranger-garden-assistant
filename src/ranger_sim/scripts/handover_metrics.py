@@ -14,6 +14,17 @@ offer_bearing_deg (the base's bearing seen from the true person when WAIT
 first begins: where the delivery happens), the scene shift and whether the
 episode was feasible (empty when not computed).
 
+Stage 1b appends STAGE_1B_COLUMNS (docs/sim_handover_policy.md, "Stage 1b"):
+  delivery_outside_70_sec  the time the base is outside +-view_limit of the
+                           true person's facing over the whole delivery: from
+                           the first base pose within delivery_radius of the
+                           torso axis (from then on at any distance and in any
+                           phase, standing still included) to the release (the
+                           detach in Gazebo, on_release() in the simulator);
+                           without a release to the first RETREAT, else to the
+                           window's close; 0 when never within delivery_radius
+  delivery_window_sec      that span (the measure's denominator)
+
 Simulation only.
 """
 
@@ -41,12 +52,15 @@ core = _load_core()
 RATE_HZ = 20.0
 MOVING_SPEED_MPS = 0.005
 VIEW_RADIUS_M = 1.5
+# Stage 1b: farther than every pre-standoff (0.9 + 0.394 + 0.30 = 1.594 m from the torso
+# axis) and nearer than nav_away_pose (2.65 m): every wait, offer and standoff is inside.
+DELIVERY_RADIUS_M = 2.0
 CLOSING_RADIUS_M = 1.0
 PLACE_TOLERANCE_M = 0.03
 STILL_HOLD_SEC = 0.5  # "staying" under moving_speed, for the fault stop latency
 MAX_STEP_SEC = 1.0  # a longer gap (paused sim, clock jump) is not integrated
 DEFAULT_RESULTS_DIR = Path.home() / ".ros" / "handover_results"
-TRANSIT, APPROACH, WAIT = "TRANSIT", "APPROACH", "WAIT"
+TRANSIT, APPROACH, WAIT, RETREAT = "TRANSIT", "APPROACH", "WAIT", "RETREAT"
 DONE, FAILED = "DONE: ", "FAILED: "
 SUCCESSES = ("handover", "set_down")
 STAGE_0_COLUMNS = (
@@ -58,7 +72,7 @@ STAGE_0_COLUMNS = (
     "fault_stop_latency_sec", "fault_motion_sec",
 )
 # Appended in Stage 0.5 (the first five are the episode's settings).
-COLUMNS = STAGE_0_COLUMNS + (
+STAGE_0_5_COLUMNS = STAGE_0_COLUMNS + (
     "rule_version", "repetition", "attempt", "fault_phase", "scan_check", "failed_step",
     "approach_sec", "max_speed_far_mps", "max_speed_near_mps", "max_closing_far_mps",
     "max_closing_near_mps", "min_tcp_torso_clearance_m", "viol_tcp_contact_sec", "scan_stops",
@@ -66,7 +80,9 @@ COLUMNS = STAGE_0_COLUMNS + (
 # Appended in Stage 1 (all but offer_bearing_deg are the episode's settings).
 STAGE_1_COLUMNS = ("occupied", "policy", "backend", "test_set", "offer_bearing_deg",
                    "scene_dx", "scene_dy", "feasible")
-COLUMNS = COLUMNS + STAGE_1_COLUMNS
+# Appended in Stage 1b (the delivery measure and its span).
+STAGE_1B_COLUMNS = ("delivery_outside_70_sec", "delivery_window_sec")
+COLUMNS = STAGE_0_5_COLUMNS + STAGE_1_COLUMNS + STAGE_1B_COLUMNS
 BACKENDS = ("gazebo", "kinematic")
 SCAN_STOP = "STOP: scan"
 # The banded closing speeds use steps of at least this fraction of the timer period:
@@ -126,6 +142,7 @@ class Limits:
     closing_radius: float = CLOSING_RADIUS_M
     place_tolerance: float = PLACE_TOLERANCE_M
     step_sec: float = 1.0 / RATE_HZ  # the timer period
+    delivery_radius: float = DELIVERY_RADIUS_M  # Stage 1b: where the delivery measure begins
 
 
 class EpisodeMetrics:
@@ -157,6 +174,7 @@ class EpisodeMetrics:
         self._offer_bearing: Optional[float] = None
         self._moved_after_fault = False
         self._still_since: Optional[float] = None
+        self._delivery_started = self._delivery_over = False
         self.values = {
             "viol_contact_sec": 0.0, "viol_stop_distance_sec": 0.0, "viol_height_cap_sec": 0.0,
             "viol_release": 0, "time_outside_35_sec": 0.0, "time_outside_70_sec": 0.0,
@@ -166,6 +184,7 @@ class EpisodeMetrics:
             "approach_sec": 0.0, "max_speed_far_mps": 0.0, "max_speed_near_mps": 0.0,
             "max_closing_far_mps": 0.0, "max_closing_near_mps": 0.0,
             "min_tcp_torso_clearance_m": math.inf, "viol_tcp_contact_sec": 0.0, "scan_stops": 0,
+            "delivery_outside_70_sec": 0.0, "delivery_window_sec": 0.0,
         }
 
     @property
@@ -179,6 +198,8 @@ class EpisodeMetrics:
         if self.closed is not None:
             return
         self.step(now)  # up to the edge with the old phase
+        if phase == RETREAT:
+            self._delivery_over = True  # a retreat without a release (a timeout)
         if phase == TRANSIT:
             if self.opened is None:
                 self.opened = now
@@ -222,15 +243,32 @@ class EpisodeMetrics:
         """Take the table place pose the baseline asked for."""
         self._place = xyz
 
-    def on_grasp_state(self, state: str) -> None:
-        """Take the object's attach state; a detach inside the window is the release."""
+    def on_grasp_state(self, state: str, now: Optional[float] = None) -> None:
+        """
+        Take the object's attach state; a detach inside the window is the release.
+
+        `now`: the detach's time, where the delivery measure ends (default: the last step).
+        """
         if state == "detached" and self._grasp == "attached" and self.is_open:
             taken = self._person is not None and self._person.take
             placed = (self._place is not None and self._tcp is not None
                       and math.dist(self._place, self._tcp) <= self._lim.place_tolerance)
             if not (taken or placed):
                 self.values["viol_release"] = 1
+            self.on_release(self._last if now is None else now)
         self._grasp = state
+
+    def on_release(self, now: float) -> None:
+        """
+        End the delivery measure at the release (the simulator's: it has no TCP).
+
+        The legality of the release (viol_release) is on_grasp_state()'s alone.
+        """
+        if not self.is_open or self._delivery_over:
+            return
+        if self._last is None or now > self._last:
+            self.step(now)  # a zero step would reset the closing reference
+        self._delivery_over = True
 
     def on_fault(self, active: str, now: float) -> None:
         """/person/fault_active; the first non-empty value is the fault edge."""
@@ -290,6 +328,7 @@ class EpisodeMetrics:
         clearance = core.footprint_clearance(self._base, cfg.footprint, self._person, cfg)
         self._clearance_and_speed(clearance, dt)
         self._view(dt)
+        self._delivery_view(dt)
         self._closing(self._band(clearance), now, dt)
 
     def _band(self, clearance: float) -> Optional[str]:
@@ -336,6 +375,20 @@ class EpisodeMetrics:
             v["time_outside_35_sec"] += dt
         if off > cfg.view_limit:
             v["time_outside_70_sec"] += dt
+
+    def _delivery_view(self, dt: float) -> None:
+        """Stage 1b: outside view_limit from the first pose within delivery_radius on."""
+        if self._delivery_over:
+            return
+        v, person = self.values, self._person
+        if not self._delivery_started:
+            distance = math.hypot(self._base[0] - person.x, self._base[1] - person.y)
+            if distance > self._lim.delivery_radius:
+                return
+            self._delivery_started = True
+        v["delivery_window_sec"] += dt
+        if abs(core.bearing(person, self._base[:2])) > self._cfg.view_limit:
+            v["delivery_outside_70_sec"] += dt
 
     def _closing(self, band: Optional[str], now: float, dt: float) -> None:
         """Torso axis -> footprint closing speeds: Stage 0's column and the banded ones."""

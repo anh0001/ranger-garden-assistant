@@ -69,6 +69,10 @@ def test_a_short_run_writes_its_record_and_its_model(trained):
     assert set(info["config_sha256"]) == {"config/handover.yaml", "config/handover_sim.yaml"}
     assert (trained / "model.zip").is_file() and (trained / "policy.npz").is_file()
     assert len(_losses(trained)) >= 3
+    # Stage 1b: the observation version is recorded and travels with the weights.
+    assert info["observation_version"] == 2
+    weights = _modules()[0].policy.load_weights(trained / "policy.npz")
+    assert int(weights["observation_version"]) == 2
 
 
 def test_the_same_seed_gives_the_same_first_update(trained, tmp_path):
@@ -114,3 +118,28 @@ def test_the_exported_policy_plays_set_b_as_the_model(trained):
             obs, _, terminated, truncated, info = env.step(int(action))
             assert not truncated
         assert info["row"] == expected, spec.info.episode_id
+
+
+def test_the_validation_line_has_the_delivery_primary():
+    training, _ = _modules()
+    rows = [{"outcome": "handover", "hand_extends": "1", "success": "1",
+             "time_outside_70_sec": "5.0", "delivery_outside_70_sec": "12.0",
+             "duration_sec": "90.0", "waiting_sec": "1.0", "person_reach_m": "0.3"},
+            {"outcome": "timeout", "hand_extends": "0", "success": "0",
+             "time_outside_70_sec": "0.0", "delivery_outside_70_sec": "40.0",
+             "duration_sec": "190.0", "waiting_sec": "12.0", "person_reach_m": ""}]
+
+    line = training.validation_summary(rows, 50000)
+
+    assert tuple(line) == training.VALIDATION_COLUMNS
+    assert training.VALIDATION_COLUMNS[-1] == "delivery_primary_mean_sec"
+    assert line["delivery_primary_mean_sec"] == 12.0 and line["primary_mean_sec"] == 5.0
+
+
+def test_re_exporting_a_model_without_an_observation_version_keeps_version_1(trained, tmp_path):
+    training, _ = _modules()
+    model = sb3_contrib.MaskablePPO.load(trained / "model.zip", device="cpu")
+
+    training.save_policy(model, tmp_path / "old.npz", {"seed": 0})  # a Stage 1 run.json
+
+    assert int(training.policy.load_weights(tmp_path / "old.npz")["observation_version"]) == 1

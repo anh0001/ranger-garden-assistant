@@ -189,3 +189,4 @@ handover_recorder:
     view_radius: 1.5             # m: bearing times count within this of the torso axis
     closing_radius: 1.0          # m: closing speed counts within this
     place_tolerance: 0.03        # m: TCP this close to the place pose makes a release legal
+    delivery_radius: 2.0         # m: the delivery measure counts from the first pose this close

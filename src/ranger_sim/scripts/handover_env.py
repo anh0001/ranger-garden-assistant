@@ -19,7 +19,8 @@ same episode in the simulator and in Gazebo.
 
 Reward (starting weights; results are reported in the locked metrics, never
 in reward): per step, the cost accrued since the last decision (time outside
-+-70 deg, waiting, duration: the recorder's columns), then the terminal term
++-70 deg as VIEW_COST_COLUMN, Stage 1b's delivery_outside_70_sec; waiting;
+duration: the recorder's columns), then the terminal term
 (+1 delivered, -1 not delivered, -2 stopped; the person's reach at a
 handover). The return of an episode is episode_return() of its row.
 
@@ -83,6 +84,9 @@ SEEDS = ENV_DEFAULTS["seeds"]
 NOISE_FAULT = person_model.FAULT_FIELDS.index("noise_std")
 PERSON_SEED_SPAN = 2 ** 31 - 1
 TRAIN_SET, TEST_SET_B, VALIDATION_SET = "train", "B", "validation"
+# The recorder's column the view term costs: Stage 1's time_outside_70_sec until 2026-11-28,
+# the delivery measure since (it counts the wait and the offer, at any distance from 2 m).
+VIEW_COST_COLUMN = "delivery_outside_70_sec"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -227,7 +231,7 @@ def terminal_reward(row: dict, weights: RewardWeights) -> float:
 def episode_return(row: dict, weights: RewardWeights = RewardWeights()) -> float:
     """Return the undiscounted reward of an episode from its row."""
     return terminal_reward(row, weights) + accrued_cost(
-        _number(row["time_outside_70_sec"]), _number(row["waiting_sec"]),
+        _number(row[VIEW_COST_COLUMN]), _number(row["waiting_sec"]),
         _number(row["duration_sec"]), weights)
 
 
@@ -352,11 +356,11 @@ class HandoverEnv(_EnvBase):
             metrics = self._episode.metrics
             values = metrics.values
             duration = 0.0 if metrics.opened is None else self._episode.now - metrics.opened
-            accrued = accrued_cost(values["time_outside_70_sec"], values["waiting_sec"],
+            accrued = accrued_cost(values[VIEW_COST_COLUMN], values["waiting_sec"],
                                    duration, self.reward_weights)
             reward, self._accrued = accrued - self._accrued, accrued
             return reward
         row, weights = self.row, self.reward_weights
-        final = accrued_cost(_number(row["time_outside_70_sec"]), _number(row["waiting_sec"]),
+        final = accrued_cost(_number(row[VIEW_COST_COLUMN]), _number(row["waiting_sec"]),
                              _number(row["duration_sec"]), weights)
         return final - self._accrued + terminal_reward(row, weights)

@@ -42,3 +42,13 @@ def test_the_simulator_passes_the_rule(results, index, name):
 
     assert rule.name == name
     assert rule.passed, "\n".join(rule.lines)
+
+
+def test_the_simulator_passes_the_survey_rule_of_the_delivery_measure():
+    # Stage 1b: the simulator's delivery measure within 2 s of Gazebo's in the four episodes
+    # of the scan survey (rule version 1, repetition 0), the only Gazebo data with a trajectory.
+    gazebo = fit.read_fixture(fit.SURVEY_FIXTURE)
+
+    rule = fit.survey_rule(gazebo, fit.simulate_survey(JOBS))
+
+    assert rule.passed, "\n".join(rule.lines)

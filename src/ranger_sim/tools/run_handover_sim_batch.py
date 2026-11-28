@@ -10,13 +10,18 @@ See docs/sim_handover_policy.md.
 Sets:
   baseline  run_handover_batch.py's 34 conditions with its seeds (batch seed x 1000 +
             index + repetition x 100000), per --repetitions
-  A         those 34 conditions x repetitions 0, 1, 2, each with the person idle and
-            occupied (the hand follows the condition; test set A, 204 episodes)
+  A         those 34 conditions x repetitions 0, 1, 2 with the occupied flag that
+            agrees with the hand (occupied = not hand_extends, the cue's mode; the hand
+            follows the condition, no misreading): test set A of Stage 1b, 102 episodes
+  A_stress  the same 102 with the flag that disagrees (occupied = hand_extends):
+            reported, never in the verdict (Stage 1's set A was A and A_stress together)
   B         handover_env.test_set_b(): 1000 episodes of the training distribution
 Deciders (--decisions): rule1 (handover_core.RuleDecisions), rule2
   (handover_rules_v2.RuleDecisionsV2), rule3, rule4 (handover_rules_v3.py),
   policy:<policy.npz> (handover_policy.PolicyDecisions; the row's policy column is
-  the file's stem, or its directory's name for policy.npz; rule_version 2).
+  --label, else the file's stem, or its directory's name for policy.npz; rule_version 2).
+  Give every policy a --label (stage1_seed0, stage1b_seed0): Stage 1's and Stage 1b's
+  weights both live in seed<k>/ directories.
 
 Each episode is scripts/handover_episode.py's run_episode with the decider,
 the row goes to <out>/episodes.csv in the recorder's columns (an existing
@@ -61,8 +66,8 @@ CFG = core.default_config()
 RULE_VERSION_OF = {"rule1": 1, "rule2": 2, "rule3": 3, "rule4": 4}
 SIM_SCAN_CHECK = "off"  # the simulator has no scan check
 POLICY_PREFIX = "policy:"
-SET_A, SET_A_REPETITIONS = "A", (0, 1, 2)
-SETS = ("baseline", "A", "B")
+SET_A, SET_A_STRESS, SET_A_REPETITIONS = "A", "A_stress", (0, 1, 2)
+SETS = ("baseline", SET_A, SET_A_STRESS, "B")
 POLICY_RULE_VERSION = 2  # a policy keeps version 2's speed scale and route
 
 
@@ -92,6 +97,22 @@ def policy_name(decider: str) -> str:
     return path.parent.name if path.stem == "policy" else path.stem
 
 
+def row_label(decider: str, label: Optional[str] = None) -> str:
+    """
+    Return the row's policy column: `label` for a policy decider, else policy_name().
+
+    ValueError for a label on a rule, an empty label, or one read as a rule (rule...).
+    """
+    if label is None:
+        return policy_name(decider)
+    if not decider.startswith(POLICY_PREFIX):
+        raise ValueError(f"--label names a policy's rows only, not {decider}'s")
+    if not label or label.startswith("rule"):
+        raise ValueError(f"--label must be a non-empty name not starting with 'rule', "
+                         f"got '{label}'")
+    return label
+
+
 def spec_of_episode(episode: dict, rule_version: int, occupied: bool = False,
                     test_set: str = "") -> "sim.EpisodeSpec":
     """Return the simulator's spec of one of run_handover_batch's episodes (the flag set)."""
@@ -114,35 +135,39 @@ def spec_of_episode(episode: dict, rule_version: int, occupied: bool = False,
                            info=metrics_model.check_info(info))
 
 
-def _for_decider(spec, decider: str):
-    """`spec` with the decider's rule version and policy name in its row."""
+def _for_decider(spec, decider: str, label: Optional[str] = None):
+    """`spec` with the decider's rule version and policy name (or `label`) in its row."""
     version = RULE_VERSION_OF.get(decider, POLICY_RULE_VERSION)
-    info = dataclasses.replace(spec.info, rule_version=version, policy=policy_name(decider))
+    info = dataclasses.replace(spec.info, rule_version=version,
+                               policy=row_label(decider, label))
     return dataclasses.replace(spec, info=info)
 
 
 def select_specs(set_name: str, decider: str, repetitions: Optional[list[int]] = None,
-                 seed: int = 0, only: Optional[list[int]] = None) -> list:
+                 seed: int = 0, only: Optional[list[int]] = None,
+                 label: Optional[str] = None) -> list:
     """
-    Return the specs of a set for `decider`'s rows.
+    Return the specs of a set for `decider`'s rows (`label`: a policy's row name).
 
     baseline: the 34 conditions per repetition (default [0]); A: the 34
-    conditions x repetitions 0, 1, 2, each idle and occupied (the hand follows
-    the condition: 204); B: the 1000 episodes of handover_env.test_set_b().
+    conditions x repetitions 0, 1, 2 with the flag that agrees with the hand
+    (102); A_stress: the same with the flag that disagrees (102); B: the 1000
+    episodes of handover_env.test_set_b().
     """
     if set_name == "baseline":
         specs = [spec_of_episode(episode, 2)
                  for repetition in (repetitions or [0])
                  for episode in batch.baseline_episodes(seed, repetition)]
-    elif set_name == "A":
-        specs = [spec_of_episode(episode, 2, occupied, SET_A)
-                 for repetition in SET_A_REPETITIONS for occupied in (False, True)
+    elif set_name in (SET_A, SET_A_STRESS):
+        agrees = set_name == SET_A
+        specs = [spec_of_episode(episode, 2, bool(episode["hand_extends"]) != agrees, set_name)
+                 for repetition in SET_A_REPETITIONS
                  for episode in batch.baseline_episodes(seed, repetition)]
     elif set_name == "B":
         specs = envs.test_set_b()
     else:
         raise ValueError(f"unknown set '{set_name}': one of {list(SETS)}")
-    return [_for_decider(spec, decider) for spec in specs
+    return [_for_decider(spec, decider, label) for spec in specs
             if only is None or spec.info.episode_id in only]
 
 
@@ -224,6 +249,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--only", type=int, nargs="*", default=None,
                         help="episode indices to play (default: all)")
     parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--label", default=None,
+                        help="the rows' policy column (a policy decider only)")
     parser.add_argument("--out", type=Path, required=True, help="result directory")
     return parser
 
@@ -234,11 +261,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     if any(r < 0 for r in args.repetitions or []) or args.jobs < 1:
         raise SystemExit("--repetitions must not be negative and --jobs must be positive")
     decisions_factory(args.decisions)  # an unknown decider fails before any episode
+    row_label(args.decisions, args.label)  # so does a bad label
     out = args.out.expanduser()
     results = out / RESULTS_NAME
     if results.exists() and results.stat().st_size > 0:
         raise SystemExit(f"{results} exists: write each run to a fresh --out directory")
-    specs = select_specs(args.set, args.decisions, args.repetitions, args.seed, args.only)
+    specs = select_specs(args.set, args.decisions, args.repetitions, args.seed, args.only,
+                         args.label)
     started = time.time()
     rows = run_specs(specs, args.decisions, args.jobs)
     for row in rows:
