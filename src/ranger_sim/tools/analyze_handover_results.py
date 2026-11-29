@@ -31,8 +31,9 @@ rows with their pass / fail against the stated rule; flakes; and the
 minimum meaningful differences the user locked on 2026-11-27 (LOCKED; the
 Stage 0.5 proposals they came from are history in the doc) and their Stage
 1b changes of 2026-11-28 (LOCKED_1B: the primary measure becomes
-delivery_outside_70_sec, the old primary stays second; --stage1b). Reads
-files only. Simulation results only.
+delivery_outside_70_sec, the old primary stays second; --stage1b). --stage2:
+Stage 2's report of Gazebo and simulator rows (tools/handover_stage2_tables.py).
+Reads files only. Simulation results only.
 """
 
 import argparse
@@ -665,6 +666,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     protocols.add_argument("--stage1b", action="store_true",
                            help="the same with Stage 1b's protocol: delivery_outside_70_sec, "
                                 "sets A and B, stops relative to rule version 2")
+    protocols.add_argument("--stage2", action="store_true",
+                           help="Stage 2's report: Gazebo rows against the simulator's, the "
+                                "held-out sets (tools/handover_stage2_tables.py)")
     args = parser.parse_args(argv)
     rows = load_rows([p.expanduser() for p in args.paths])
     if not rows:
@@ -677,6 +681,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         # This module's names, passed in: loaded by path, it is not importable by name.
         text = stage1.render(rows, SimpleNamespace(**globals()), core.default_config(),
                              "stage1b" if args.stage1b else "stage1")
+    elif args.stage2:
+        stage2 = _load("handover_stage2_tables", PKG / "tools" / "handover_stage2_tables.py")
+        text = stage2.render(rows, SimpleNamespace(**globals()), core.default_config())
     else:
         text = render(rows, core.default_config())
     out.write_text(text)

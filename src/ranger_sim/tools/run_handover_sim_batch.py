@@ -16,6 +16,9 @@ Sets:
   A_stress  the same 102 with the flag that disagrees (occupied = hand_extends):
             reported, never in the verdict (Stage 1's set A was A and A_stress together)
   B         handover_env.test_set_b(): 1000 episodes of the training distribution
+  B_fast, B_slow, B_slow_limit  set B with only the reaction delay window replaced
+            (HELD_OUT_DELAYS: [0.0, 0.4], [4.5, 6.5], [6.0, 8.0] s; trained delays lie
+            in [0.5, 4.0] s): Stage 2's held-out sets; B_slow_limit is a patience test
 Deciders (--decisions): rule1 (handover_core.RuleDecisions), rule2
   (handover_rules_v2.RuleDecisionsV2), rule3, rule4 (handover_rules_v3.py),
   policy:<policy.npz> (handover_policy.PolicyDecisions; the row's policy column is
@@ -67,7 +70,11 @@ RULE_VERSION_OF = {"rule1": 1, "rule2": 2, "rule3": 3, "rule4": 4}
 SIM_SCAN_CHECK = "off"  # the simulator has no scan check
 POLICY_PREFIX = "policy:"
 SET_A, SET_A_STRESS, SET_A_REPETITIONS = "A", "A_stress", (0, 1, 2)
-SETS = ("baseline", SET_A, SET_A_STRESS, "B")
+# Stage 2: set B with only the reaction delay window replaced (s). Trained windows lie in
+# [0.5, 4.0] s; B_slow_limit reaches the patience limits (a take needs about the delay
+# plus 1.3 s, under take_timeout_sec 10 s).
+HELD_OUT_DELAYS = {"B_fast": (0.0, 0.4), "B_slow": (4.5, 6.5), "B_slow_limit": (6.0, 8.0)}
+SETS = ("baseline", SET_A, SET_A_STRESS, "B", *HELD_OUT_DELAYS)
 POLICY_RULE_VERSION = 2  # a policy keeps version 2's speed scale and route
 
 
@@ -143,6 +150,14 @@ def _for_decider(spec, decider: str, label: Optional[str] = None):
     return dataclasses.replace(spec, info=info)
 
 
+def with_delay(spec, band: tuple[float, float], test_set: str):
+    """`spec` with the reaction delay window `band` and the set name `test_set`, nothing else."""
+    band = (float(band[0]), float(band[1]))
+    return dataclasses.replace(
+        spec, settings=dataclasses.replace(spec.settings, reaction_delay=band),
+        info=dataclasses.replace(spec.info, reaction_delay=band, test_set=test_set))
+
+
 def select_specs(set_name: str, decider: str, repetitions: Optional[list[int]] = None,
                  seed: int = 0, only: Optional[list[int]] = None,
                  label: Optional[str] = None) -> list:
@@ -152,7 +167,8 @@ def select_specs(set_name: str, decider: str, repetitions: Optional[list[int]] =
     baseline: the 34 conditions per repetition (default [0]); A: the 34
     conditions x repetitions 0, 1, 2 with the flag that agrees with the hand
     (102); A_stress: the same with the flag that disagrees (102); B: the 1000
-    episodes of handover_env.test_set_b().
+    episodes of handover_env.test_set_b(); B_fast, B_slow, B_slow_limit: set B
+    with HELD_OUT_DELAYS' window.
     """
     if set_name == "baseline":
         specs = [spec_of_episode(episode, 2)
@@ -165,6 +181,9 @@ def select_specs(set_name: str, decider: str, repetitions: Optional[list[int]] =
                  for episode in batch.baseline_episodes(seed, repetition)]
     elif set_name == "B":
         specs = envs.test_set_b()
+    elif set_name in HELD_OUT_DELAYS:
+        specs = [with_delay(spec, HELD_OUT_DELAYS[set_name], set_name)
+                 for spec in envs.test_set_b()]
     else:
         raise ValueError(f"unknown set '{set_name}': one of {list(SETS)}")
     return [_for_decider(spec, decider, label) for spec in specs

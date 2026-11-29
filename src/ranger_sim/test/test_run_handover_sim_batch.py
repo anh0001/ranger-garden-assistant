@@ -172,3 +172,44 @@ def test_a_bad_weights_file_fails_before_any_episode(tmp_path):
         simbatch.main(["--set", "A", "--decisions", f"policy:{tmp_path / 'none.npz'}",
                        "--out", str(tmp_path / "out")])
     assert not (tmp_path / "out" / "episodes.csv").exists()
+
+
+# ---- Stage 2: held-out reaction delays ---------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["B_fast", "B_slow", "B_slow_limit"])
+def test_a_held_out_set_is_set_b_with_only_the_delay_replaced(name):
+    import dataclasses
+
+    band = simbatch.HELD_OUT_DELAYS[name]
+    held_out = simbatch.select_specs(name, "rule2")
+    set_b = simbatch.select_specs("B", "rule2")
+
+    assert len(held_out) == len(set_b) == 1000
+    for spec, base in zip(held_out, set_b):
+        expected = dataclasses.replace(
+            base, settings=dataclasses.replace(base.settings, reaction_delay=band),
+            info=dataclasses.replace(base.info, reaction_delay=band, test_set=name))
+        assert spec == expected
+
+
+def test_the_held_out_bands_lie_outside_the_trained_delays():
+    ranges = simbatch.envs.SamplerRanges()
+    longest = ranges.delay_start_max_sec + ranges.delay_span_max_sec
+
+    assert simbatch.HELD_OUT_DELAYS["B_fast"][1] < ranges.delay_start_min_sec
+    assert simbatch.HELD_OUT_DELAYS["B_slow"][0] > longest
+    assert simbatch.HELD_OUT_DELAYS["B_slow_limit"][0] > longest
+    assert set(simbatch.HELD_OUT_DELAYS) <= set(simbatch.SETS)
+
+
+def test_a_held_out_row_carries_its_band_and_set(tmp_path):
+    out = tmp_path / "out"
+
+    assert simbatch.main(["--set", "B_slow", "--decisions", "rule2", "--only", "0", "1", "2",
+                          "--out", str(out)]) == 0
+
+    rows = _rows(out)
+    assert len(rows) == 3
+    assert {(r["reaction_delay_min"], r["reaction_delay_max"], r["test_set"])
+            for r in rows} == {("4.5", "6.5", "B_slow")}

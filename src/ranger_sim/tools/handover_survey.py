@@ -15,6 +15,7 @@ files only. Simulation results only.
 import math
 from pathlib import Path
 import sqlite3
+from typing import Optional
 
 ODOM_TOPIC, BODY_TOPIC = "/odom", "/person/ground_truth/body_pose"
 PHASE_TOPIC = "/handover_baseline/phase"
@@ -26,18 +27,27 @@ def open_read_only(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
 
 
-def bag_messages(path: Path) -> list[tuple[str, float, object]]:
-    """(topic, receive time, message) of odom, the true body pose and the phase, in order."""
-    from geometry_msgs.msg import PoseStamped
-    from nav_msgs.msg import Odometry
-    from rclpy.serialization import deserialize_message
-    from std_msgs.msg import String
+def bag_messages(path: Path, types: Optional[dict] = None) -> list[tuple[str, float, object]]:
+    """
+    (topic, receive time, message) of a bag's topics in `types`, in order.
 
-    types = {ODOM_TOPIC: Odometry, BODY_TOPIC: PoseStamped, PHASE_TOPIC: String}
+    types: {topic: message class}; None: odom, the true body pose and the phase.
+    A topic of `types` the bag lacks gives no message.
+    """
+    from rclpy.serialization import deserialize_message
+
+    if types is None:
+        from geometry_msgs.msg import PoseStamped
+        from nav_msgs.msg import Odometry
+        from std_msgs.msg import String
+
+        types = {ODOM_TOPIC: Odometry, BODY_TOPIC: PoseStamped, PHASE_TOPIC: String}
     connection = open_read_only(path)
     try:
         names = {tid: name for tid, name in connection.execute("SELECT id, name FROM topics")
                  if name in types}
+        if not names:
+            return []
         query = (f"SELECT topic_id, timestamp, data FROM messages WHERE topic_id IN "
                  f"({','.join('?' * len(names))}) ORDER BY timestamp, id")
         return [(names[tid], stamp * 1e-9, deserialize_message(data, types[names[tid]]))

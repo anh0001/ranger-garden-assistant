@@ -55,8 +55,15 @@ episode with a row that is not a prefix failure, or rows for attempts 0 and
 1. The run ends with a summary: episodes, bringup retries by reason, prefix
 failures by failed_step, retries that then delivered.
 
+Stage 2: --occupied sets the person's occupied cue (agree: occupied exactly
+when no hand extends); --policy-weights runs a learned policy (a named copy:
+its stem is the row's `policy`); --bag records BAG_TOPICS per episode into
+<out>/bag_<tag>/ (log bag_<tag>.log), from the bringup's readiness to the
+episode's end, stopped before the sim.
+
 The runner only starts `ros2 launch`, `ros2 control list_controllers`,
-`ros2 node list`, `ros2 daemon stop` and `fastdds shm clean` (after each
+`ros2 node list`, `ros2 bag record` (with --bag: it only subscribes),
+`ros2 daemon stop` and `fastdds shm clean` (after each
 bringup: the daemon list_controllers left, and zombie shared memory of the
 stopped sim): it publishes nothing and calls no service. Simulation only: never run it
 on a machine with a powered, bridged robot.
@@ -64,6 +71,7 @@ on a machine with a powered, bridged robot.
 
 import argparse
 from collections import Counter
+import contextlib
 import csv
 import functools
 import importlib.util
@@ -115,10 +123,20 @@ EPISODE_TIMEOUT_SEC = 1200.0
 STOP_GRACE_SEC = 10.0
 BRINGUP_ATTEMPTS = 2
 GRASP_READY_TIMEOUT_SEC = 60.0
+BAG_READY_TIMEOUT_SEC = 30.0
+BAG_READY = "Subscribed to topic '/odom'"  # rosbag2_recorder, once the sim's odom is seen
 # grasp_manager's startup lines (scripts/grasp_manager.py).
 GRASP_READY = "grasp manager ready"
 GRASP_WELDED = "may stay welded"
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# Stage 2's bag per episode: no /scan, no /joint_states (most of a bag's bytes).
+BAG_TOPICS = ("/odom", "/cmd_vel", "/cmd_vel_manip", "/cmd_vel_gated",
+              "/base_handover_gate/speed_scale", "/person/ground_truth/body_pose",
+              "/person/measured/body_pose", "/person/ground_truth/hand_extended",
+              "/person/measured/hand_extended", "/person/measured/occupied",
+              "/handover_baseline/phase", "/handover_safety/state",
+              "/handover_safety/scale_reason", "/handover_safety/scan_state",
+              "/whole_body_mpc/state")
 # /opt/ros/humble/bin/fastdds is a shell script without a shebang: run through sh.
 FASTDDS = shutil.which("fastdds") or "fastdds"
 
@@ -226,14 +244,57 @@ def late_fault_episodes(seed: int, repetition: int = 0) -> list[dict]:
 
 SETS = {"baseline": baseline_episodes, "faults": fault_episodes,
         "faults_late": late_fault_episodes}
+# Stage 2: the occupied cue per episode; "agree": busy hands exactly when no hand extends.
+OCCUPIED_CHOICES = ("false", "true", "agree")
+# A learned policy keeps rule version 2's routes and speed scale (POLICY_RULE_VERSION).
+POLICY_RULE_VERSION = 2
+
+
+def _occupied(flag: str, episode: dict) -> bool:
+    if flag not in OCCUPIED_CHOICES:
+        raise ValueError(f"occupied must be one of {OCCUPIED_CHOICES}, got {flag!r}")
+    return not episode["hand_extends"] if flag == "agree" else flag == "true"
 
 
 def select_episodes(set_name: str, seed: int, repetitions: list[int], rule_version: int,
-                    scan_check: str, only: Optional[list[int]] = None) -> list[dict]:
-    """Return the set's episodes per repetition, with the run's rule version and scan check."""
-    return [{**episode, "rule_version": rule_version, "scan_check": scan_check}
+                    scan_check: str, only: Optional[list[int]] = None,
+                    occupied: str = "false", policy_weights: str = "") -> list[dict]:
+    """
+    Return the set's episodes per repetition, with the run's settings.
+
+    The rule version, the scan check, the occupied cue (OCCUPIED_CHOICES) and
+    the policy file (absolute path, or '' for the rules) go into each episode;
+    the set functions stay untouched (the simulator and the gate read them).
+    """
+    return [{**episode, "rule_version": rule_version, "scan_check": scan_check,
+             "occupied": _occupied(occupied, episode), "policy_weights": policy_weights}
             for repetition in repetitions for episode in SETS[set_name](seed, repetition)
             if only is None or episode["episode_id"] in only]
+
+
+def policy_label(weights: str) -> str:
+    """Return the row's `policy` of a weights file: its stem, as the recorder writes it."""
+    return Path(weights).stem if weights else ""
+
+
+def check_policy(weights: str, rule_version: int) -> None:
+    """
+    Raise ValueError unless `weights` can run and be told apart in the rows.
+
+    The file must exist; its stem is the row's label, so neither `policy` (every
+    trained seed's file) nor a name starting with `rule` (a rule version's
+    label); and the run's rule version must be POLICY_RULE_VERSION.
+    """
+    path = Path(weights)
+    if not path.is_file():
+        raise ValueError(f"policy weights: no such file {weights}")
+    label = policy_label(weights)
+    if label == "policy" or label.startswith("rule"):
+        raise ValueError(f"policy weights: the stem '{label}' is the rows' label; run a "
+                         f"named copy (for example stage1_seed4.npz)")
+    if rule_version != POLICY_RULE_VERSION:
+        raise ValueError(f"policy weights need rule version {POLICY_RULE_VERSION}, "
+                         f"got {rule_version}")
 
 
 def log_tag(episode: dict) -> str:
@@ -258,10 +319,13 @@ def launch_arguments(episode: dict, results_file: Path, use_nav: bool) -> list[s
     """Return the handover_baseline.launch.py arguments of `episode`."""
     keys = ("episode_id", "seed", "facing_yaw", "hand_side", "hand_extends", "reaction_delay",
             "facing_change", "faults", "rule_version", "scan_check", "repetition", "attempt")
-    # An empty fault_phase is the launch's default: `name:=` is not passed.
+    # An empty fault_phase or policy file is the launch's default: `name:=` is not passed.
     phase = [f"fault_phase:={episode['fault_phase']}"] if episode.get("fault_phase") else []
+    weights = episode.get("policy_weights") or ""
+    policy = [f"policy_weights:={weights}"] if weights else []
     return ["execute:=true", f"use_nav:={_literal(use_nav)}",
-            *(f"{key}:={_literal(episode[key])}" for key in keys), *phase,
+            *(f"{key}:={_literal(episode[key])}" for key in keys),
+            f"occupied:={_literal(bool(episode.get('occupied', False)))}", *phase, *policy,
             f"results_file:={results_file}"]
 
 
@@ -439,7 +503,9 @@ def episode_row(episode: dict, outcome: str) -> dict:
         faults=tuple(episode["faults"]), rule_version=episode.get("rule_version", 1),
         repetition=episode.get("repetition", 0), attempt=episode.get("attempt", 0),
         fault_phase=episode.get("fault_phase", ""),
-        scan_check=episode.get("scan_check", recorder.EpisodeInfo.scan_check))
+        scan_check=episode.get("scan_check", recorder.EpisodeInfo.scan_check),
+        occupied=bool(episode.get("occupied", False)),
+        policy=policy_label(episode.get("policy_weights") or ""))
     row = recorder.EpisodeMetrics(recorder.core.default_config()).row(info)
     return {**row, "outcome": outcome}
 
@@ -472,12 +538,15 @@ def prefix_failure(row: dict) -> bool:
 
 
 def _same_episode(row: dict, episode: dict) -> bool:
-    # Old rows lack the Stage 0.5 columns: rule version 1, repetition 0, no fault phase.
+    # Old rows lack the Stage 0.5 columns: rule version 1, repetition 0, no fault phase;
+    # and the Stage 1 ones: not occupied, no policy.
     return (row.get("episode_id") == str(episode["episode_id"])
             and row.get("seed") == str(episode["seed"])
             and (row.get("fault_phase") or "") == (episode.get("fault_phase") or "")
             and (row.get("repetition") or "0") == str(episode.get("repetition", 0))
-            and (row.get("rule_version") or "1") == str(episode.get("rule_version", 1)))
+            and (row.get("rule_version") or "1") == str(episode.get("rule_version", 1))
+            and (row.get("occupied") or "0") == str(int(bool(episode.get("occupied", False))))
+            and (row.get("policy") or "") == policy_label(episode.get("policy_weights") or ""))
 
 
 def next_attempt(rows: list[dict], episode: dict) -> Optional[int]:
@@ -532,13 +601,62 @@ def _run_launch(command: list[str], env: dict, log_path: Path) -> Optional[int]:
             stop_group(run)
 
 
+def bag_command(out: Path, tag: str) -> list[str]:
+    """Return the `ros2 bag record` command of the episode tagged `tag`."""
+    return ["ros2", "bag", "record", "-o", str(out / f"bag_{tag}"), *BAG_TOPICS]
+
+
+def _free_bag_directory(out: Path, tag: str) -> None:
+    """Rename an existing bag_<tag> to bag_<tag>.previous<n>: rosbag2 refuses one."""
+    path = out / f"bag_{tag}"
+    if path.exists():
+        n = 0
+        while (out / f"bag_{tag}.previous{n}").exists():
+            n += 1
+        path.rename(out / f"bag_{tag}.previous{n}")
+
+
+@contextlib.contextmanager
+def _bag_recorder(out: Path, tag: str, env: dict, enabled: bool):
+    """Record the episode's bag while the block runs (nothing when not `enabled`)."""
+    if not enabled:
+        yield
+        return
+    _free_bag_directory(out, tag)
+    with (out / f"bag_{tag}.log").open("w") as log:
+        # Started before the episode's launch: the latched phase and state are caught
+        # from their first message. A node: left alive, _check_clean refuses the next start.
+        recorder = subprocess.Popen(bag_command(out, tag), env=env, stdout=log,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            problem = _wait_bag_ready(out / f"bag_{tag}.log", recorder, BAG_READY_TIMEOUT_SEC)
+            if problem:  # reported, never a rerun: a missing bag does not cost the row
+                print(f"[{tag}] bag recorder: {problem}", flush=True)
+            yield
+        finally:
+            stop_group(recorder)  # SIGINT first: rosbag2 closes its file
+
+
+def _wait_bag_ready(log: Path, recorder: subprocess.Popen, timeout: float) -> Optional[str]:
+    """Wait until the recorder subscribed to the sim's odom; the problem, or None."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if BAG_READY in log.read_text(errors="replace"):
+            return None
+        if recorder.poll() is not None:
+            return f"exited with {recorder.returncode}"
+        time.sleep(0.2)
+    return f"not subscribed to /odom within {timeout:g} s"
+
+
 def run_episode(index: int, episode: dict, out: Path, use_nav: bool,
-                problems: Optional[list[str]] = None) -> str:
+                problems: Optional[list[str]] = None, bag: bool = False) -> str:
     """
     Run one episode in a fresh sim; return 'ok', 'bringup_failed' or 'episode_failed'.
 
     Why a bringup was unusable is appended to `problems`. 'ok' is the launch's
-    exit code only: the episode's row says how it went.
+    exit code only: the episode's row says how it went. With `bag`, a bag
+    recorder runs from the bringup's readiness to the episode's end.
     """
     env = episode_environment(index)
     results, tag = out / RESULTS_NAME, log_tag(episode)
@@ -553,8 +671,9 @@ def run_episode(index: int, episode: dict, out: Path, use_nav: bool,
             try:
                 problem = _bringup_ready(env, bringup, log_path)
                 if problem is None:
-                    code = _run_launch(episode_command(episode, results, use_nav), env,
-                                       out / f"episode_{tag}.log")
+                    with _bag_recorder(out, tag, env, bag):
+                        code = _run_launch(episode_command(episode, results, use_nav), env,
+                                           out / f"episode_{tag}.log")
                     return "ok" if code == 0 else "episode_failed"
             finally:
                 stop_group(bringup)
@@ -567,7 +686,7 @@ def run_episode(index: int, episode: dict, out: Path, use_nav: bool,
 
 
 def run_with_retry(episode: dict, out: Path, use_nav: bool, problems: list[str],
-                   resume: bool) -> str:
+                   resume: bool, bag: bool = False) -> str:
     """Run `episode`, then once more after a prefix failure; the last run's result."""
     results = out / RESULTS_NAME
     attempt = next_attempt(read_rows(results), episode) if resume else 0
@@ -576,7 +695,7 @@ def run_with_retry(episode: dict, out: Path, use_nav: bool, problems: list[str],
         run = {**episode, "attempt": attempt}
         print(f"[{log_tag(run)}] {episode['label']} ...", flush=True)
         started = time.time()
-        result = run_episode(episode["episode_id"], run, out, use_nav, problems)
+        result = run_episode(episode["episode_id"], run, out, use_nav, problems, bag=bag)
         if not _has_row(read_rows(results), run):
             failed_row(run, results, "aborted")  # the recorder wrote no row
         print(f"[{log_tag(run)}] {result} after {time.time() - started:.0f} s", flush=True)
@@ -616,6 +735,13 @@ def _parser() -> argparse.ArgumentParser:
                         help="repetitions to run (seed + repetition x 100000)")
     parser.add_argument("--scan-check", choices=("off", "observe", "enforce"),
                         default="enforce")
+    parser.add_argument("--occupied", choices=OCCUPIED_CHOICES, default="false",
+                        help="the occupied cue; agree: occupied exactly when no hand extends")
+    parser.add_argument("--policy-weights", type=Path, default=None,
+                        help="a learned policy's .npz (a named copy: its stem labels the "
+                             "rows; needs --rule-version 2); default: the rules")
+    parser.add_argument("--bag", action="store_true",
+                        help="record BAG_TOPICS per episode into <out>/bag_<tag>/")
     parser.add_argument("--resume", action="store_true",
                         help="skip episodes the results file already finishes")
     parser.add_argument("--dry-run", action="store_true", help="print the commands only")
@@ -628,8 +754,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     if any(r < 0 for r in args.repetitions):
         raise SystemExit("--repetitions must not be negative")
     use_nav = args.use_nav == "true"
+    # Absolute (the launch runs in another working directory), links kept: the name given
+    # is the row's label.
+    weights = str(args.policy_weights.expanduser().absolute()) if args.policy_weights else ""
+    if weights:
+        try:
+            check_policy(weights, args.rule_version)
+        except ValueError as error:  # before any episode
+            raise SystemExit(str(error)) from error
     episodes = select_episodes(args.set, args.seed, args.repetitions, args.rule_version,
-                               args.scan_check, args.only)
+                               args.scan_check, args.only, args.occupied, weights)
     out = args.out.expanduser()
     if args.dry_run:
         for episode in episodes:
@@ -644,7 +778,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         raise SystemExit(f"{error} (another --out directory)") from error
     problems, failures = [], []
     for episode in episodes:
-        result = run_with_retry(episode, out, use_nav, problems, args.resume)
+        result = run_with_retry(episode, out, use_nav, problems, args.resume, args.bag)
         if result not in ("ok", "skipped"):
             failures.append((log_tag(episode), result))
     for line in summary(read_rows(out / RESULTS_NAME), problems):

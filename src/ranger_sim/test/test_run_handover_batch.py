@@ -244,8 +244,9 @@ def test_an_episode_runs_in_its_own_session_and_is_stopped_on_a_timeout(monkeypa
 
 
 def test_the_runner_exits_non_zero_when_an_episode_failed(monkeypatch, tmp_path):
-    monkeypatch.setattr(batch, "run_episode", lambda index, e, out, use_nav, problems=None: (
-        batch.failed_row(e, out / "episodes.csv", "failed") or "episode_failed"))
+    monkeypatch.setattr(batch, "run_episode", lambda index, e, out, use_nav, problems=None,
+                        bag=False: (batch.failed_row(e, out / "episodes.csv", "failed")
+                                    or "episode_failed"))
 
     assert batch.main(["--set", "faults", "--only", "0", "--out", str(tmp_path)]) == 1
 
@@ -414,7 +415,7 @@ def _fake_runs(monkeypatch, outcomes):
     """run_episode writes the next row of `outcomes` (outcome, duration); returns the calls."""
     calls = []
 
-    def run(index, episode, out, use_nav, problems=None):
+    def run(index, episode, out, use_nav, problems=None, bag=False):
         outcome, duration = outcomes.pop(0)
         calls.append((episode["seed"], episode["attempt"]))
         _write(episode, out / "episodes.csv", outcome, duration)
@@ -450,7 +451,7 @@ def test_a_failure_after_transit_is_not_retried(monkeypatch, tmp_path):
 def test_a_missing_row_counts_as_aborted_and_is_retried(monkeypatch, tmp_path):
     calls = []
 
-    def run(index, episode, out, use_nav, problems=None):
+    def run(index, episode, out, use_nav, problems=None, bag=False):
         calls.append(episode["attempt"])
         return "ok"  # the launch exits 0 and writes nothing
 
@@ -592,3 +593,318 @@ def test_resume_reads_a_missing_fault_phase_as_none():
 
     assert batch.next_attempt([_row(batch.baseline_episodes(0)[2], "timeout", "60")],
                               episode) is None
+
+
+# ---- Stage 2: the occupied cue and a policy file -----------------------------------------
+
+
+def _weights(tmp_path, name="stage1_seed4.npz"):
+    path = tmp_path / name
+    path.write_bytes(b"not read by the runner")
+    return path
+
+
+def test_the_agreeing_flag_is_the_hand_not_extending():
+    episodes = batch.select_episodes("baseline", 0, [0], 2, "enforce", occupied="agree")
+
+    assert len(episodes) == 34
+    assert all(e["occupied"] == (not e["hand_extends"]) for e in episodes)
+    assert sum(e["occupied"] for e in episodes) == 16
+
+
+@pytest.mark.parametrize("flag, value", [("false", False), ("true", True)])
+def test_a_constant_flag_goes_to_every_episode(flag, value):
+    episodes = batch.select_episodes("baseline", 0, [0], 2, "enforce", occupied=flag)
+
+    assert {e["occupied"] for e in episodes} == {value}
+
+
+def test_the_default_selection_has_no_cue_and_no_policy():
+    (episode,) = batch.select_episodes("baseline", 0, [0], 1, "enforce", only=[3])
+
+    assert episode["occupied"] is False and episode["policy_weights"] == ""
+
+
+def test_the_baseline_episodes_are_unchanged():
+    # The simulator's set A and the gate read baseline_episodes(): it must not move.
+    assert batch.baseline_episodes(0)[0] == {
+        "episode_id": 0, "seed": 0, "facing_yaw": 0.0, "hand_side": "left",
+        "hand_extends": True, "reaction_delay": [0.5, 1.0], "facing_change": 0.0,
+        "faults": [0.0] * 12, "fault_phase": "", "rule_version": 1, "scan_check": "enforce",
+        "repetition": 0, "attempt": 0, "label": "f0 left hand d0.5-1"}
+
+
+def test_launch_arguments_pass_the_cue_and_only_a_given_policy(tmp_path):
+    (plain,) = batch.select_episodes("baseline", 0, [0], 2, "enforce", only=[3])
+    (policy,) = batch.select_episodes("baseline", 0, [0], 2, "enforce", only=[3],
+                                      occupied="agree", policy_weights=str(_weights(tmp_path)))
+
+    args = batch.launch_arguments(plain, Path("/tmp/r.csv"), use_nav=False)
+    assert args[args.index("scan_check:=enforce") + 1:][:3] == [
+        "repetition:=0", "attempt:=0", "occupied:=false"]
+    assert not any(a.startswith("policy_weights:=") for a in args)
+    with_policy = batch.launch_arguments(policy, Path("/tmp/r.csv"), use_nav=False)
+    assert "occupied:=true" in with_policy
+    assert f"policy_weights:={tmp_path / 'stage1_seed4.npz'}" in with_policy
+    assert with_policy[-1] == "results_file:=/tmp/r.csv"
+
+
+def test_an_episode_without_the_new_keys_passes_no_cue():
+    args = batch.launch_arguments(batch.baseline_episodes(0)[3], Path("/tmp/r.csv"), False)
+
+    assert "occupied:=false" in args
+
+
+def test_the_policy_label_is_the_recorders(tmp_path):
+    assert batch.policy_label(str(_weights(tmp_path))) == "stage1_seed4"
+    assert batch.policy_label("") == ""
+
+
+@pytest.mark.parametrize("name, version, message", [
+    ("missing", 2, "no such file"), ("policy.npz", 2, "stem"), ("rule2x.npz", 2, "stem"),
+    ("stage1_seed4.npz", 1, "rule version 2")])
+def test_check_policy_refuses_bad_weights(tmp_path, name, version, message):
+    path = tmp_path / name if name == "missing" else _weights(tmp_path, name)
+
+    with pytest.raises(ValueError, match=message):
+        batch.check_policy(str(path), version)
+
+
+def test_check_policy_accepts_a_named_copy(tmp_path):
+    batch.check_policy(str(_weights(tmp_path)), 2)
+
+
+def test_bad_weights_stop_main_before_any_episode(monkeypatch, tmp_path):
+    monkeypatch.setattr(batch, "run_episode", lambda *args, **kwargs: pytest.fail("ran"))
+
+    with pytest.raises(SystemExit, match="stem"):
+        batch.main(["--set", "baseline", "--rule-version", "2", "--only", "0",
+                    "--policy-weights", str(_weights(tmp_path, "policy.npz")),
+                    "--out", str(tmp_path / "out")])
+
+
+def test_a_relative_policy_path_is_made_absolute(monkeypatch, tmp_path, capsys):
+    _weights(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    assert batch.main(["--set", "baseline", "--rule-version", "2", "--only", "0",
+                       "--policy-weights", "stage1_seed4.npz", "--dry-run"]) == 0
+
+    assert f"policy_weights:={tmp_path / 'stage1_seed4.npz'}" in capsys.readouterr().out
+
+
+def test_a_runner_row_carries_the_decider(tmp_path):
+    (episode,) = batch.select_episodes("baseline", 0, [0], 2, "enforce", only=[14],
+                                       occupied="agree", policy_weights=str(_weights(tmp_path)))
+
+    row = batch.episode_row(episode, "bringup_failed")
+
+    assert row["policy"] == "stage1_seed4" and row["occupied"] == 1
+
+
+def test_a_runner_row_and_the_recorders_row_share_one_key(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "analyze_handover_results", PKG / "tools" / "analyze_handover_results.py")
+    analyze = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(analyze)
+    recorder = batch.load_recorder()
+    (episode,) = batch.select_episodes("baseline", 0, [0], 2, "enforce", only=[14],
+                                       occupied="agree", policy_weights=str(_weights(tmp_path)))
+    info = recorder.EpisodeInfo(
+        episode_id=14, seed=episode["seed"], facing_deg=30.0, hand_side="right",
+        hand_extends=False, reaction_delay=(0.5, 1.0), rule_version=2, occupied=True,
+        policy="stage1_seed4")
+    out = tmp_path / "out"
+    recorder.write_row(out / "episodes.csv", batch.episode_row(episode, "bringup_failed"))
+    recorder.write_row(out / "episodes.csv",
+                       {**recorder.EpisodeMetrics(recorder.core.default_config()).row(info),
+                        "outcome": "handover"})
+
+    first, second = analyze.load_rows([out])
+
+    assert analyze._episode_key(first) == analyze._episode_key(second)
+
+
+def test_resume_tells_deciders_and_flags_apart(tmp_path):
+    (episode,) = batch.select_episodes("baseline", 0, [0], 2, "enforce", only=[14],
+                                       occupied="agree", policy_weights=str(_weights(tmp_path)))
+    row = {**_row(episode, "timeout", "60"), "occupied": "1", "policy": "stage1_seed4"}
+    other_policy = {**row, "policy": "stage1b_seed1"}
+    other_flag = {**row, "occupied": "0"}
+
+    assert batch.next_attempt([row], episode) is None
+    assert batch.next_attempt([other_policy], episode) == 0
+    assert batch.next_attempt([other_flag], episode) == 0
+
+
+def test_a_row_without_the_stage_1_columns_matches_a_default_episode():
+    episode = batch.select_episodes("baseline", 0, [0], 1, "enforce", only=[2])[0]
+    old = {k: v for k, v in _row(batch.baseline_episodes(0)[2], "timeout", "60").items()
+           if k not in ("occupied", "policy")}
+
+    assert batch.next_attempt([old], episode) is None
+
+
+def test_the_dry_run_with_the_cue_and_a_policy_prints_34_pairs(tmp_path, capsys):
+    assert batch.main(["--set", "baseline", "--rule-version", "2", "--occupied", "agree",
+                       "--policy-weights", str(_weights(tmp_path)), "--dry-run"]) == 0
+
+    out = capsys.readouterr().out
+    assert out.count("handover_baseline.launch.py") == 34
+    assert out.count("occupied:=true") == 16 and out.count("policy_weights:=") == 34
+
+
+# ---- Stage 2: a bag per episode ----------------------------------------------------------
+
+
+def test_the_bag_command_records_exactly_the_bag_topics(tmp_path):
+    command = batch.bag_command(tmp_path, "12_a1")
+
+    assert command[:5] == ["ros2", "bag", "record", "-o", str(tmp_path / "bag_12_a1")]
+    assert command[5:] == list(batch.BAG_TOPICS)
+    assert "/scan" not in batch.BAG_TOPICS and "/joint_states" not in batch.BAG_TOPICS
+    assert len(set(batch.BAG_TOPICS)) == len(batch.BAG_TOPICS) == 15
+
+
+def _fake_episode_processes(monkeypatch, ready=True):
+    """Popen, the waits and the stops faked; returns the ordered events."""
+    events = []
+
+    class Process:
+        def __init__(self, name, env):
+            self.name, self.env = name, env
+            self.pid = len(events) + 100
+
+        def wait(self, timeout):
+            return 0
+
+    def popen(cmd, **kwargs):
+        name = ("bringup" if "sim_bringup.launch.py" in cmd else
+                "bag" if cmd[:3] == ["ros2", "bag", "record"] else "episode")
+        events.append(("start", name, kwargs.get("start_new_session"),
+                       kwargs["env"]["ROS_DOMAIN_ID"], kwargs["env"]["ROS_LOCALHOST_ONLY"]))
+        return Process(name, kwargs["env"])
+
+    monkeypatch.setattr(batch, "gazebo_running", lambda: False)
+    monkeypatch.setattr(batch, "ros_nodes", lambda env: [])
+    monkeypatch.setattr(batch.subprocess, "Popen", popen)
+    monkeypatch.setattr(batch, "_wait_controllers", lambda env, process, timeout: ready)
+    monkeypatch.setattr(batch, "_wait_grasp_manager", lambda log, process, timeout: None)
+    monkeypatch.setattr(batch, "stop_group", lambda process: events.append(("stop", process.name)))
+    monkeypatch.setattr(batch, "clean_after", lambda env: events.append(("clean",)))
+    monkeypatch.setattr(batch, "_wait_bag_ready", lambda log, recorder, timeout: None)
+    return events
+
+
+def test_the_bag_recorder_runs_inside_the_bringup_around_the_episode(monkeypatch, tmp_path):
+    events = _fake_episode_processes(monkeypatch)
+
+    assert batch.run_episode(3, batch.baseline_episodes(0)[3], tmp_path, False, bag=True) == "ok"
+
+    assert events == [("start", "bringup", True, "53", "1"), ("start", "bag", True, "53", "1"),
+                      ("start", "episode", True, "53", "1"), ("stop", "episode"),
+                      ("stop", "bag"), ("stop", "bringup"), ("clean",)]
+    assert (tmp_path / "bag_3.log").exists()
+
+
+def test_without_bag_no_recorder_starts(monkeypatch, tmp_path):
+    events = _fake_episode_processes(monkeypatch)
+
+    batch.run_episode(3, batch.baseline_episodes(0)[3], tmp_path, use_nav=False)
+
+    assert [e[1] for e in events if e[0] == "start"] == ["bringup", "episode"]
+
+
+def test_a_bringup_that_is_not_ready_starts_no_recorder(monkeypatch, tmp_path):
+    events = _fake_episode_processes(monkeypatch, ready=False)
+
+    assert batch.run_episode(3, batch.baseline_episodes(0)[3], tmp_path, False,
+                             bag=True) == "bringup_failed"
+
+    assert [e[1] for e in events if e[0] == "start"] == ["bringup", "bringup"]
+
+
+def test_a_retry_records_into_its_own_bag(monkeypatch, tmp_path):
+    started = []
+    _fake_episode_processes(monkeypatch)
+    popen = batch.subprocess.Popen
+    monkeypatch.setattr(batch.subprocess, "Popen", lambda cmd, **kwargs: (
+        started.append(cmd), popen(cmd, **kwargs))[1])
+
+    batch.run_episode(12, {**batch.baseline_episodes(0)[12], "attempt": 1}, tmp_path, False,
+                      bag=True)
+
+    (bag,) = [cmd for cmd in started if cmd[:3] == ["ros2", "bag", "record"]]
+    assert bag[4] == str(tmp_path / "bag_12_a1")
+
+
+def test_an_existing_bag_directory_is_renamed_not_overwritten(monkeypatch, tmp_path):
+    _fake_episode_processes(monkeypatch)
+    (tmp_path / "bag_12").mkdir()
+    (tmp_path / "bag_12" / "old.db3").write_text("old")
+    (tmp_path / "bag_12.previous0").mkdir()
+
+    batch.run_episode(12, batch.baseline_episodes(0)[12], tmp_path, False, bag=True)
+
+    assert (tmp_path / "bag_12.previous1" / "old.db3").read_text() == "old"
+    assert not (tmp_path / "bag_12").exists()  # rosbag2 creates it (faked here)
+
+
+def test_main_passes_bag_to_every_episode(monkeypatch, tmp_path):
+    seen = []
+
+    def run(index, episode, out, use_nav, problems=None, bag=False):
+        seen.append(bag)
+        _write(episode, out / "episodes.csv", "handover", "90.0")
+        return "ok"
+
+    monkeypatch.setattr(batch, "run_episode", run)
+
+    batch.main(["--set", "baseline", "--only", "0", "1", "--bag", "--out", str(tmp_path)])
+    batch.main(["--set", "baseline", "--only", "2", "--out", str(tmp_path)])
+
+    assert seen == [True, True, False]
+
+
+def test_the_bag_recorder_is_ready_once_it_subscribed_to_odom(tmp_path):
+    log = tmp_path / "bag_3.log"
+    log.write_text("[rosbag2_recorder]: Subscribed to topic '/odom'\n")
+
+    class Running:
+        returncode = None
+
+        def poll(self):
+            return None
+
+    class Exited:
+        returncode = 1
+
+        def poll(self):
+            return 1
+
+    assert batch._wait_bag_ready(log, Running(), 1.0) is None
+    log.write_text("[rosbag2_recorder]: Listening for topics...\n")
+    assert batch._wait_bag_ready(log, Exited(), 1.0) == "exited with 1"
+    assert "within 0.3 s" in batch._wait_bag_ready(log, Running(), 0.3)
+
+
+def test_a_recorder_that_is_not_ready_is_reported_and_the_episode_still_runs(
+        monkeypatch, tmp_path, capsys):
+    events = _fake_episode_processes(monkeypatch)
+    monkeypatch.setattr(batch, "_wait_bag_ready",
+                        lambda log, recorder, timeout: "exited with 1")
+
+    assert batch.run_episode(3, batch.baseline_episodes(0)[3], tmp_path, False, bag=True) == "ok"
+
+    assert "bag recorder: exited with 1" in capsys.readouterr().out
+    assert ("start", "episode", True, "53", "1") in events
+
+
+def test_a_linked_weights_file_keeps_the_name_it_was_given(monkeypatch, tmp_path, capsys):
+    target = _weights(tmp_path, "policy.npz")
+    (tmp_path / "stage1_seed4.npz").symlink_to(target)
+
+    assert batch.main(["--set", "baseline", "--rule-version", "2", "--only", "0", "--dry-run",
+                       "--policy-weights", str(tmp_path / "stage1_seed4.npz")]) == 0
+
+    assert f"policy_weights:={tmp_path / 'stage1_seed4.npz'}" in capsys.readouterr().out

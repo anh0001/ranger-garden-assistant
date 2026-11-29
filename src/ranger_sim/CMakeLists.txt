@@ -169,6 +169,10 @@ if(BUILD_TESTING)
     ENV ${RANGER_SIM_TEST_ENV})
   ament_add_pytest_test(test_handover_policy test/test_handover_policy.py
     ENV ${RANGER_SIM_TEST_ENV})
+  ament_add_pytest_test(test_handover_stage2_tables test/test_handover_stage2_tables.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  ament_add_pytest_test(test_handover_stage2_bags test/test_handover_stage2_bags.py
+    ENV ${RANGER_SIM_TEST_ENV})
   # Skipped without gymnasium (the training environment, not the ROS Python).
   ament_add_pytest_test(test_handover_env test/test_handover_env.py
     ENV ${RANGER_SIM_TEST_ENV})

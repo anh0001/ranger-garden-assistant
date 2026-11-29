@@ -149,10 +149,11 @@ class Verdict(NamedTuple):
 class Stage1:
     """The simulator rows of every decider and set, and the tables and verdicts of them."""
 
-    def __init__(self, rows: list[dict], analyze, cfg, proto: Optional[Protocol] = None) -> None:
+    def __init__(self, rows: list[dict], analyze, cfg, proto: Optional[Protocol] = None,
+                 backend: str = "kinematic") -> None:
         self.analyze, self.cfg = analyze, cfg
         self.proto = proto or protocol(analyze, "stage1")
-        self.rows = [r for r in rows if r.get("backend") == "kinematic"]
+        self.rows = [r for r in rows if r.get("backend") == backend]
         self.sets = sorted({r["test_set"] for r in self.rows})
         deciders = sorted({decider_of(r) for r in self.rows})
         self.rules = [d for d in deciders if not is_policy(d)]

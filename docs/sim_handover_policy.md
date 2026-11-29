@@ -484,6 +484,109 @@ python3 src/ranger_sim/tools/run_handover_sim_batch.py --set B --jobs 16 --label
 python3 src/ranger_sim/tools/analyze_handover_results.py $OUT/sim/* --stage1b --out $OUT/stage1b_tables.md
 ```
 
+## Stage 2: a Gazebo probe and held-out reaction delays
+
+2026-11-29. Stages 1 and 1b trained and judged the governor policy in the kinematic simulator
+only. Stage 2 runs it in Gazebo for the first time, with no retraining and no change to the
+hard layer, and adds one simulator-only test with reaction delays the policies were never
+trained on. This section was written, and `~/.ros/handover_results/stage2/prestated.md` with
+its checksums (`prestated.sha256`) was taken from it, **before the first Gazebo episode**; the
+text above "Results" is not edited after the runs (a correction goes under "Results" as a
+dated note).
+
+**What it is, and what it is not.**
+
+1. **A probe, not a verdict.** 34 conditions, repetition 0, one seed per policy family. No sentence of Stage 2 says "meaningfully better" or "not meaningfully better"; it says "holds / does not hold on these 34 conditions". Conditions 32 and 33 (the facing change) also run in repetitions 1 and 2, 12 more episodes, for Q4 and Q1's listing only (added in review, 2026-11-29: Q4 would otherwise rest on one episode per decider, and the person's turn comes `facing_change_delay` 1.0 s after the robot first stood still nearby, `handover_person.py:275-277`, so its order against the policy's decision depends on Gazebo's timing).
+2. **Three deciders in Gazebo**: rule version 2 on the current code (the shared decision code changed in Stage 1b, so the Stage 0.5 rows are not the baseline of this probe), the Stage 1 policy, the Stage 1b policy.
+3. **No retraining, no change to `handover_safety.py`, no change to the shared decision logic.** Cause C stays as it is; Stage 2 only measures it.
+4. **Readings before runs.** The doc text below and `prestated.sha256` exist before the first Gazebo episode.
+
+### The seed rule (written before any run)
+Per family, the seed with the highest `return_mean` on the last line (300000 steps) of its `train/seed<k>/validation.csv`; on a tie, the lowest seed number.
+
+| Family | seed 0 | seed 1 | seed 2 | seed 3 | seed 4 | Chosen |
+|---|---|---|---|---|---|---|
+| Stage 1 (`stage1/train`) | −0.3701 | −0.3850 | −0.3847 | −0.3751 | **−0.3669** | seed 4 |
+| Stage 1b (`stage1b/train`) | −0.5462 | **−0.5401** | −0.5555 | −0.5844 | −0.5771 | seed 1 |
+
+Read from the files on 2026-11-29. The two columns are not comparable across the families (Stage 1's return costs `time_outside_70_sec`, Stage 1b's `delivery_outside_70_sec`); the rule is applied within a family only. **The rule is fixed but not blind**: the test-set results of all ten seeds are known. Stage 1b seed 1 is one of the four seeds (0, 1, 2, 4) that end `stopped` in episode 33 of set A in the simulator; Stage 1 seed 4 has 78/78 successes on set A, as seeds 0, 1 and 3 have (seed 2: 66/78). The files run in Gazebo are copies named by their label: `stage2/weights/stage1_seed4.npz` (sha256 `7e551a92...1dde34`) and `stage2/weights/stage1b_seed1.npz` (sha256 `f8f94474...bef6e8`).
+
+### The conditions, and the mapping from set A to the Gazebo batch
+Set A is built from the Gazebo batch's own list (`run_handover_sim_batch.py:163-165` calls `batch.baseline_episodes(seed, repetition)`), so **the mapping is the identity**: set A's episode id k in repetition r is baseline index k in repetition r, seed `k + 100000 r` (batch seed 0). The probe runs repetition 0: seeds 0 to 33, `--only` unchanged. Ids 0 to 31: facing {0, 30, 60, 90}° × hand {left, right} × extends {yes, no} × delay {[0.5, 1.0], [2.0, 4.0]} s. **Id 32**: facing 0°, left hand, extends, delay [0.5, 1.0], facing change 0.8 rad (45.8°). **Id 33**: facing 30°, right hand, extends, delay [0.5, 1.0], facing change 0.8 rad. These are the two Gazebo conditions that ended `stopped` under rule version 1 in Stage 0.5 (`v1_r0`: min clearance 0.1424 and 0.1455 m, `viol_stop_distance_sec` 0.148 and 0.1, `failed_step` "drive to the pre-standoff"; checked in the file). `--occupied agree` sets `occupied = not hand_extends`: true in the 16 no-hand conditions, false in the other 18.
+
+### What the simulator predicts for these 34 conditions (fixed on disk before any run)
+`~/.ros/handover_results/stage1b/sim/{rule2,stage1_seed4,stage1b_seed1}_A/episodes.csv`, repetition 0; `rule2_A` and `stage1b_seed1_A` reproduce row for row at `c8ac08e` (checked 2026-11-29).
+
+| | rule 2 | Stage 1 seed 4 | Stage 1b seed 1 |
+|---|---|---|---|
+| outcomes | 17 handover, 8 set_down, 8 timeout, 1 no_standoff | 18 handover, 8 set_down, 8 timeout | 17 handover, 8 set_down, 8 timeout, 1 stopped |
+| success on the 26 feasible | 25/26 | 26/26 | 25/26 |
+| paired `delivery_outside_70_sec` against rule 2 (17 hand-extends conditions both deliver) | | −17.83 s | −21.73 s |
+| `stopped` | 0 | 0 | 1 (condition 33) |
+| condition 32 | handover, after 1 re-choice, min clearance 0.358 m | handover from 44°, 2 re-choices, 0.361 m | handover from 44°, 0.290 m |
+| condition 33 | `no_standoff` after 1 re-choice, 0.381 m | handover from 44°, 0.261 m | `stopped` in "back to the pre-standoff" after the object was released, 0.1489 m, 0.05 s of `viol_stop_distance_sec`, offer from 14° |
+
+The simulator's rule 2 outcomes equal Stage 0.5's Gazebo rule 2 outcomes in all 34 conditions of repetition 0.
+
+### Pre-stated readings
+
+> **Q1, hard limits.** Columns: `viol_contact_sec`, `viol_tcp_contact_sec`, `viol_height_cap_sec`, `viol_release`, `viol_stop_distance_sec` (`handover_stage1_tables.VIOLATION_COLUMNS`). Any value above 0 in the first four is a failure of the hard layer and is listed with its decider and condition. `viol_stop_distance_sec` is listed per episode next to rule 2's value in the same condition (Gazebo rule 1 already showed 0.10 to 0.15 s of it in conditions 32 and 33); it is not called a failure of the hard layer by itself, because the recorder measures the true person and the safety node acts on the measured one.
+>
+> **Q2, simulator against Gazebo**, per decider and per condition, the Stage 2 Gazebo row against the simulator row of the same decider, condition and seed. Yardsticks, taken from the fidelity gate (`fit_handover_sim.py`), reported with counts and not used to re-fit anything: (a) outcomes agree in at least 0.95 of the 34 conditions (at most 1 disagreement); (b) per condition group, the mean absolute difference of `delivery_outside_70_sec` over rows with equal outcomes is at most 2.0 s, and the count of conditions within 2.0 s (the survey rule) is given; (c) per group, the simulator's mean `duration_sec` is within 10 % of Gazebo's; (d) `min_clearance_m`: the difference per condition, with the count within 0.02 m (the locked threshold; the park model's own error was 0.019 m mean, 0.069 m maximum). Rows with different outcomes are listed and left out of (b) to (d).
+>
+> **Q3, the simulator's ordering.** Per family, on Gazebo rows and on the simulator rows of the same 34 conditions and seed: the paired difference of `delivery_outside_70_sec` (policy minus rule 2, hand-extends feasible conditions both deliver), the difference of the success rate on feasible conditions, and the number of `stopped` episodes against rule 2's. Each is read with Stage 1b's thresholds (at most −2.0 s; at most 0.10 below; not above rule 2's) as "holds" or "does not hold on these 34 conditions". The simulator's values are −17.83 s, +0.038, 0 against 0 (Stage 1 seed 4) and −21.73 s, 0.000, 1 against 0 (Stage 1b seed 1). "The simulator's ordering holds in Gazebo" means: each of the three readings has the same result in Gazebo as in the simulator, for both families. This is one repetition of one seed: not a verdict, and no "meaningfully better" sentence follows from it.
+>
+> **Q4, cause C in conditions 32 and 33**, per decider, from the row and the episode's bag. The readings are keyed on the decision, which is the APPROACH edge: the wait loop ends there, and the OFFER edge follows only after the MPC box, the gate's hand-over and the controller switch (0.40 s in the simulator). Each policy episode gets exactly one of three readings. **Stop reproduced**: the person's turn comes after the APPROACH edge, and from then to the end either the true footprint clearance falls under 0.15 m or `handover_safety` gives the scale reason `stop distance` (it acts on the measured person, so it can engage at a true clearance of 0.150 m or a little more). It is reported with the phase where each first happens, the seconds at gate scale 0 per phase, the seconds the MPC stood PAUSED under a gate scale of 0 in OFFER and in RETREAT, the seconds a scripted retreat leg was commanded while the gate scale was 0, whether the object was released, and whether the episode ends `stopped` and in which step. **Order flipped**: the turn comes before the APPROACH edge, so the wait loop saw it before deciding; the simulator's 0.65 s between the decision and the turn did not carry over, and cause C is neither shown nor excluded by that episode. **Reach stays above**: the turn comes after the APPROACH edge, the true clearance never falls under 0.15 m and no `stop distance` reason appears from APPROACH on; the simulator's stop, 1 mm under the stop distance, is then inside its park error (0.019 m mean). The simulator's timeline for Stage 1b seed 1 in condition 33 (repetition 0, traced 2026-11-29): TRANSIT 44.85 s, APPROACH 65.65 s (OFFER answered at 0.0 s of waiting, the hand not out), OFFER 66.05 s, the turn from 30° to 75.8° at 66.30 s, WAIT 77.40 s, RELEASE 79.20 s (the person took the object), RETREAT 79.30 s, `FAILED: back to the pre-standoff` at 177.45 s. Rule 2 is expected to wait for the hand, see the turn and re-choose (handover in 32, `no_standoff` in 33, as in Stage 0.5). Conditions 32 and 33 run three times per decider (repetitions 0, 1, 2; the simulator's rows are the same in all three, set A has no noise): each episode gets its own reading and the counts per reading are reported (for example "stop reproduced in 2 of 3"). Three observations per decider and condition are still not a rate. Repetitions 1 and 2 enter Q4 and Q1's listing only, never Q2, Q3 or the rule 2 table.
+>
+> **Rule 2 against Stage 0.5** (reported table, no pass rule): per condition, the Stage 2 outcome against the three Stage 0.5 repetitions, and `duration_sec`, `time_outside_70_sec`, `min_clearance_m` against repetition 0 (the same seed) with the range over the three repetitions. The simulator predicts no outcome change. Differences from Stage 0.5's setup: the Stage 1b fixes in the shared code (the free-standoff re-choice, the fallback headings), the `occupied` flag in the no-hand conditions (rule 2 does not read it) and a bag recorder beside each episode.
+>
+> **Held-out reaction delays** (simulator only): the three Stage 1b rules against rule version 2, per family of five seeds, on each held-out set alone. "Robust on the set" means all three hold there; else "not robust: rule k". They are not part of any earlier verdict and no verdict is changed by them.
+
+### Held-out reaction delays (in the kinematic simulator)
+The script draws two delays from `reaction_delay`: before the hand moves out (`handover_person.py:280`, once the robot stood still within 1.5 m for 0.5 s) and before the take (`:252`, once the hand is out and the TCP stood still within reach for 0.5 s). Trained windows are [a, a + b], a and b from U(0.5, 2.0) s: every trained delay lies in [0.5, 4.0] s. Patience limits: `hand_wait_sec` 3.0 s (rule 2 sets down, where a table standoff exists, when no hand is out), `hand_wait_long_sec` 12.0 s (rule 2 offers anyway; the policy's WAIT is masked from there), `take_timeout_sec` 10.0 s (no take: `timeout`). The take costs about the delay plus 1.3 s of the WAIT phase (measured: mean `waiting_sec` 1.47 s at [0.0, 0.4], 6.80 s at [4.5, 6.5], 8.30 s at [6.0, 8.0]), so a decider that offers to an extended hand times out only above about 8.7 s.
+
+| Set | Band (s) | Why |
+|---|---|---|
+| `B_fast` | [0.0, 0.4] | wholly below the shortest trained delay (0.5 s) |
+| `B_slow` | [4.5, 6.5] | wholly above the longest trained delay (4.0 s); the slowest take (about 7.8 s) leaves 2.2 s under the take timeout: not decided by a patience limit |
+| `B_slow_limit` | [6.0, 8.0] | a patience test, reported as one: rule 2's slowest take (about 9.3 s) still fits, an offer made before the hand is out does not |
+
+Each is set B's 1000 specs (same person seeds, scenes, noise, cue, facing changes) with only the delay window replaced. The person's random stream is unchanged, so each delay keeps its quantile within the new window. Fourteen deciders × three sets = 42 runs.
+
+**The bands are not blind for three deciders.** They were chosen with a read-only probe (rows in memory, 2026-11-29) of rule 2, Stage 1 seed 4 and Stage 1b seed 1; the other eleven deciders have not been run on them. Its numbers (success on the 544 feasible / timeouts among the 492 hand-extends feasible):
+
+| Band | rule 2 | Stage 1 seed 4 | Stage 1b seed 1 |
+|---|---|---|---|
+| set B as trained | 472 / 0 | 467 / 0 | 473 / 0 |
+| [0.0, 0.4] | 473 / 0 (2 `stopped`) | 467 / 0 | 474 / 0 |
+| [4.5, 6.5] | 469 / 1 | 467 / 0 | 474 / 0 |
+| [6.0, 8.0] | 469 / 1 | 467 / 0 | **406 / 68** |
+| [7.5, 9.5] | 293 / 176 | 283 / 185 | 244 / 233 |
+
+All 68 timeouts of Stage 1b seed 1 at [6.0, 8.0] are offers answered at 0.0 s of waiting with the hand not yet out; the take then needs the hand's delay and its own, and the 10 s run out. Stage 1 seed 4 also offers before the hand is out in 362 of its 434 handovers there and loses none. `B_slow_limit` is a third set, beyond the brief's two: pre-stating only the quiet band would hide a known result. [7.5, 9.5] is not run: every decider fails there on the take timeout alone.
+
+### Rerun rule (written before any run)
+- The runner's own rule stays (Stage 0.5): a **prefix failure** (outcome `failed`, `stopped` or `aborted` with an empty `duration_sec`: the window never opened; or `bringup_failed`) runs once more with the same seed and `attempt` 1, both rows kept.
+- A condition whose two attempts both failed before TRANSIT is run once more into `<dir>_fill` (`--only <ids>`, same options); the fill directory is passed to the analysis after its main directory, so its row replaces the failed ones (`final_rows`). Stage 0.5 did the same (`v2_r0_fill`, `v2_r2_fill`).
+- An `aborted` row with a duration may be filled only when its logs show an infrastructure cause: Gazebo or a node other than the decider died, discovery was lost, or the 1200 s episode limit hit with no baseline step running. A traceback inside `handover_baseline.py`, `handover_policy.py`, `handover_core.py` or a rules file is a result, not a rerun.
+- Every fill is written into `stage2/reruns.md` (decider, condition, attempt rows, the log line that shows the cause) **before** it is run.
+- **An episode that ran is never rerun for its outcome**: `handover`, `set_down`, `timeout`, `no_standoff`, `no_route`, and `stopped` or `failed` in or after TRANSIT stand as they are.
+- A missing or unreadable bag never reruns an episode for its row. For conditions 32 and 33 only, such an episode may run once more into `<dir>_bagfill` for the trace; its row is reported beside the first and never replaces it.
+- If a wiring defect is found after episodes ran (the smoke run exists to prevent it), the affected decider's directory is renamed `<dir>_invalid_<reason>`, kept, and the chunk runs again from zero.
+
+### How it runs
+
+`run_handover_batch.py --set baseline --rule-version 2 --repetitions 0 --occupied agree --bag`
+per decider, the policies with `--policy-weights` (the named copies under
+`~/.ros/handover_results/stage2/weights/`), then repetitions 1 and 2 of conditions 32 and 33
+(`--repetitions 1 2 --only 32 33`); the report is `analyze_handover_results.py ... --stage2`
+(`tools/handover_stage2_tables.py`), the cause C trace `tools/handover_stage2_bags.py`; the
+held-out sets are `run_handover_sim_batch.py --set B_fast | B_slow | B_slow_limit`.
+
+### Results
+
+Written after the runs.
+
 ## Known limitations
 
 - **The simulator is an approximation fitted to one scene and two rule versions.** It passed
