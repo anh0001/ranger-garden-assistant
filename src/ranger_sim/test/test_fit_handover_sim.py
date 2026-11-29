@@ -273,3 +273,35 @@ def test_the_replay_of_the_bags_gives_the_fixture():
 
     assert [{k: str(v) for k, v in r.items()} for r in rows] == fit.read_fixture(
         fit.SURVEY_FIXTURE)
+
+
+def test_a_release_after_the_last_message_still_ends_the_delivery():
+    class Metrics:
+        def __init__(self):
+            self.released = None
+
+        def on_phase(self, phase, now):
+            pass
+
+        def on_release(self, now):
+            self.released = now
+
+    message = type("Msg", (), {"data": "RELEASE"})()
+
+    metrics = fit.survey.replay([(fit.survey.PHASE_TOPIC, 10.0, message)], 0.11, Metrics(),
+                                None)
+
+    assert metrics.released == pytest.approx(10.11)
+
+
+def test_a_bag_path_with_uri_characters_opens_read_only(tmp_path):
+    import sqlite3
+    path = tmp_path / "a?b#c.db3"
+    with sqlite3.connect(path) as writable:
+        writable.execute("CREATE TABLE topics (id INTEGER, name TEXT)")
+
+    connection = fit.open_read_only(path)
+    try:
+        assert connection.execute("SELECT COUNT(*) FROM topics").fetchone() == (0,)
+    finally:
+        connection.close()

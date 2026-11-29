@@ -626,3 +626,48 @@ def test_main_writes_the_stage1b_report(tmp_path):
     text = out.read_text()
     assert text.startswith("# Stage 1b") and "delivery_outside_70_sec" in text
     assert "## Verdicts" in text
+
+
+def test_a_partial_policy_batch_fails_rule_3(tmp_path):
+    report = _report_1b(tmp_path, 25.0, rule_stops=1, policy_stops=1)
+    for seed in FAMILY_SEEDS:  # every seed lost its stopped row and one more (a cut batch)
+        report.by[("A", seed)] = report.by[("A", seed)][2:]
+
+    verdict = report.verdict("rule2", "stage1b")
+
+    assert not verdict.better and "rule 3 on A (row counts differ)" in verdict.sentence
+
+
+def test_a_seed_without_paired_episodes_counts_against_the_quorum(tmp_path):
+    one = _report_1b(tmp_path / "one", 25.0)
+    two = _report_1b(tmp_path / "two", 25.0)
+    for report, seeds in ((one, FAMILY_SEEDS[:1]), (two, FAMILY_SEEDS[:2])):
+        for seed in seeds:
+            for row in report.by[("A", seed)]:
+                row["outcome"] = "timeout"  # nothing delivered: no paired primary
+
+    # All seeds but at most one: one seed without pairs is that one, two are too many.
+    assert one.verdict("rule2", "stage1b").better
+    verdict = two.verdict("rule2", "stage1b")
+    assert not verdict.better and "rule 1 on A" in verdict.sentence
+
+
+def test_a_rule_without_feasible_rows_fails_rule_2(tmp_path):
+    report = _report_1b(tmp_path, 25.0)
+    for row in report.by[("A", "rule2")]:
+        row["feasible"] = "0"
+
+    verdict = report.verdict("rule2", "stage1b")
+
+    assert not verdict.better and "rule 2 on A" in verdict.sentence
+
+
+def test_the_sentence_names_the_largest_worsening_over_the_sets(tmp_path):
+    report = _report_1b(tmp_path, 25.0, reach=0.4)
+    for seed in FAMILY_SEEDS:
+        for row in report.by[("B", seed)]:
+            row["person_reach_m"] = "0.34"  # worse on B by 0.04, on A by 0.1
+
+    verdict = report.verdict("rule2", "stage1b")
+
+    assert verdict.better and "worse in person_reach_m by 0.1" in verdict.sentence

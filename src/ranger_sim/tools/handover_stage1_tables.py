@@ -27,7 +27,9 @@ most one; (2) the success rate on feasible episodes is not more than
 SUCCESS_MARGIN below the rule's, likewise; (3) stage1: no policy episode is
 `stopped` or has a violation above zero; stage1b: the number of `stopped`
 episodes is not above rule version 2's on the set, likewise (no rule version
-2 rows: not better; a set of the verdict without rows: not better); (4)
+2 rows, or a seed with another number of rows on the set: not better; a
+seed without a paired primary or a success rate fails rules 1 and 2; a set
+of the verdict without rows: not better); (4)
 every other locked metric is listed with its
 difference, and one worse by more than its threshold is named in the claim
 (stage1b also the offer share, threshold OFFER_SHARE_THRESHOLD, and the
@@ -334,22 +336,30 @@ class Stage1:
     def _set_checks(self, test_set: str, rule: str, members: list[str]) -> dict:
         rule_rows = self.by[(test_set, rule)]
         primary = [self.paired_primary(self.by[(test_set, p)], rule_rows) for p in members]
-        rule_rate = self.success_rate(rule_rows) or 0.0
-        success = [(self.success_rate(self.by[(test_set, p)]) or 0.0) - rule_rate
-                   for p in members]
+        success = [self._success_difference(self.by[(test_set, p)], rule_rows) for p in members]
         unsafe = sum(r["outcome"] == "stopped" or violated(r)
                      for p in members for r in self.by[(test_set, p)])
         stops = [sum(r["outcome"] == "stopped" for r in self.by[(test_set, p)]) for p in members]
         reference_rows = self.by.get((test_set, STOPS_REFERENCE)) or []
         reference = (sum(r["outcome"] == "stopped" for r in reference_rows)
                      if reference_rows else None)
+        # Raw counts compare only over the same episodes: a cut batch has fewer stops.
+        same_rows = all(len(self.by[(test_set, p)]) == len(reference_rows) for p in members)
         return {"primary": primary, "success": success, "unsafe": unsafe, "stops": stops,
-                "reference": reference, "worse": self._worse(test_set, rule_rows, members)}
+                "reference": reference, "same_rows": same_rows,
+                "worse": self._worse(test_set, rule_rows, members)}
+
+    def _success_difference(self, rows: list[dict], rule_rows: list[dict]) -> Optional[float]:
+        """Return the success rate difference (policy minus rule); None when either has none."""
+        mine, theirs = self.success_rate(rows), self.success_rate(rule_rows)
+        if self.is_1b and (mine is None or theirs is None):
+            return None
+        return (mine or 0.0) - (theirs or 0.0)  # Stage 1's protocol, unchanged
 
     def _rule_3(self, c: dict, quorum: int) -> bool:
         if not self.proto.relative_stops:
             return c["unsafe"] == 0
-        if c["reference"] is None or not c["stops"]:
+        if c["reference"] is None or not c["stops"] or not c["same_rows"]:
             return False
         stops = c["stops"]
         return (_mean(stops) <= c["reference"]
@@ -378,27 +388,35 @@ class Stage1:
                 failed.append(f"set {test_set} (no rows)")
         for test_set in [s for s in self.sets if self.in_verdict(s)]:
             c = self._set_checks(test_set, rule, members)
-            primary = [p for p in c["primary"] if p is not None]
-            mean_primary = _mean(primary)
+            mean_primary = _mean(c["primary"])  # a seed without a value counts as failing
             ok1 = (mean_primary is not None and mean_primary <= -a.PRIMARY_THRESHOLD_SEC
-                   and sum(p <= -a.PRIMARY_THRESHOLD_SEC for p in primary) >= quorum)
+                   and sum(p is not None and p <= -a.PRIMARY_THRESHOLD_SEC
+                           for p in c["primary"]) >= quorum)
             mean_success = _mean(c["success"])
             ok2 = (mean_success is not None and mean_success >= -a.SUCCESS_MARGIN
-                   and sum(s >= -a.SUCCESS_MARGIN for s in c["success"]) >= quorum)
+                   and sum(s is not None and s >= -a.SUCCESS_MARGIN
+                           for s in c["success"]) >= quorum)
             ok3 = self._rule_3(c, quorum)
             holds &= ok1 and ok2 and ok3
             gains.append(mean_primary)
-            worse_all.update({m: d for m, d in c["worse"]})
+            for metric, difference in c["worse"]:  # the largest worsening over the sets
+                if metric not in worse_all or abs(difference) > abs(worse_all[metric]):
+                    worse_all[metric] = difference
             for number, ok in ((1, ok1), (2, ok2), (3, ok3)):
                 if not ok:
-                    missing = (" (no rule version 2 rows)" if number == 3 and self.is_1b
-                               and c["reference"] is None else "")
-                    failed.append(f"rule {number} on {test_set}{missing}")
+                    failed.append(f"rule {number} on {test_set}{self._why(number, c)}")
             lines.append(self._set_line(test_set, c, (ok1, ok2, ok3), mean_primary,
                                         mean_success))
         version = rule[len("rule"):]
         sentence = self._sentence(family, version, holds, gains, worse_all, failed)
         return Verdict(version, holds, sentence, lines)
+
+    def _why(self, number: int, c: dict) -> str:
+        if number != 3 or not self.is_1b:
+            return ""
+        if c["reference"] is None:
+            return " (no rule version 2 rows)"
+        return "" if c["same_rows"] else " (row counts differ)"
 
     def _sentence(self, family, version, holds, gains, worse_all, failed) -> str:
         title = family_title(family)

@@ -23,7 +23,7 @@ RELEASE_PHASE = "RELEASE"
 
 def open_read_only(path: Path) -> sqlite3.Connection:
     """Open a sqlite3 file read-only: the Stage 0.5 bags are never written."""
-    return sqlite3.connect(f"file:{Path(path)}?mode=ro", uri=True)
+    return sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
 
 
 def bag_messages(path: Path) -> list[tuple[str, float, object]]:
@@ -80,4 +80,6 @@ def replay(messages: list, offset: float, metrics, person_state):
             metrics.on_phase(msg.data, now)
             if msg.data == RELEASE_PHASE:
                 release = now + offset
+    if release is not None:  # the bag ended before the detach
+        metrics.on_release(release)
     return metrics

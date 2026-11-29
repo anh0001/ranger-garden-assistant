@@ -15,6 +15,11 @@ evaluation are plain Python processes that open no ROS topic.
 
 The plan is `.claude/PRPs/plans/completed/sim-handover-policy-stage1.plan.md`; the
 implementation report is `.claude/PRPs/reports/sim-handover-policy-stage1-report.md`.
+[Stage 1b](#stage-1b-the-evaluation-fixed-then-retrained-and-re-evaluated) (2026-11-28) fixes
+the evaluation (a new primary measure, an agreeing test set A, a relative stop rule, the causes
+of the stops and missing routes), retrains and re-evaluates; its plan is
+`.claude/PRPs/plans/completed/sim-handover-policy-stage1b.plan.md`, its report
+`.claude/PRPs/reports/sim-handover-policy-stage1b-report.md`.
 
 ## The locked thresholds
 
@@ -23,6 +28,12 @@ The user locked the minimum meaningful differences on 2026-11-27
 the primary measure is `time_outside_70_sec` in the hand-extends conditions (2 s); the success
 rate on feasible episodes is a non-inferiority condition only (at most 0.10 below rule
 version 2). `analyze_handover_results.py` prints them (`LOCKED`).
+
+On 2026-11-28 the user changed three of them for Stage 1b (locked; `LOCKED_1B`,
+`--stage1b`): the primary measure is `delivery_outside_70_sec` (below), threshold 2 s, with
+`time_outside_70_sec` kept as a secondary metric; set A uses the occupied flag that agrees with
+the hand (the disagreeing half is a stress set outside the verdict); and a policy may not have
+more `stopped` episodes than rule version 2 on the same set.
 
 ## The simulator (`scripts/handover_episode.py`)
 
@@ -44,9 +55,10 @@ The measured person goes to the decisions and the speed scale, the true one to t
 with any `Decisions` object, in `handover_baseline.py`'s call order. The pick is not simulated
 (the clock starts at AWAY; the metrics window opens at TRANSIT).
 
-**Hard limits are outcomes only.** A measured footprint clearance under `stop_distance` during
-a scripted leg stops the base until the leg's drive timeout (90 s) and the episode ends
-`stopped`. The height cap, the watchdog, the jump hold and the scan check are not modelled; the
+**Hard limits are outcomes only.** On every tick of a scripted leg or of the MPC's move whose
+measured footprint clearance is under `stop_distance` the base stands (Stage 1b; Stage 1 ended
+the leg at the first such tick); a leg that has not arrived by its drive timeout (90 s) fails,
+and the episode ends `stopped` when the safety state is a stop. The height cap, the watchdog, the jump hold and the scan check are not modelled; the
 TCP columns (`viol_height_cap_sec`, `min_tcp_torso_clearance_m`, `viol_tcp_contact_sec`),
 `scan_stops` and the fault columns stay empty or zero. **There is no safety claim here.**
 
@@ -64,7 +76,7 @@ never on repetition 2.
 | 4 | the base stands before it translates (the wheels steer) and runs under the command | `leg_start_still_sec`, `speed_factor` | fit: 0.75 s, 0.94 (66 distinct legs, RMSE 0.88 s per leg) |
 | 5 | the base stands while the route is planned | `plan_direct_sec`, `plan_one_waypoint_sec`, `plan_two_waypoint_sec` | fit: 0.04 s (n 68), 0.29 s (n 74); 2.0 s starting value (no such plan in the fit) |
 | 6 | the person sees the kinematic linear speed; the stand and the last 2 cm at the floor count as still | none | decides whether the hand is out at arrival |
-| 7 | the stop distance crossed on a leg: stand until the drive timeout, `stopped` | `drive_timeout_sec` | config: 90 s |
+| 7 | a tick under the stop distance holds the base (legs and the MPC move, Stage 1b); a leg not arrived by the drive timeout fails, `stopped` under a stop | `drive_timeout_sec` | config: 90 s |
 | 8 | choosing costs one tick; waiting polls every tick | 0.05 s | code |
 | 9 | the MPC box, the gate's hand-over, the controller switch | `approach_switch_sec` | fit: 0.40 s |
 | 10 | the MPC's reach to the offer, linear in the base's travel | `offer_reach_base_sec`, `offer_reach_per_m`, `offer_reach_min_sec` | fit: −0.60 s + 40.1 s/m × travel, at least 4.6 s (n 78) |
@@ -264,6 +276,214 @@ own bearing before any further training; a set-down option the policy prefers wh
 seen; the retreat route from the chosen standoff; and only then Stage 2 in Gazebo with one
 policy file (`policy_weights:=`).
 
+## Stage 1b: the evaluation fixed, then retrained and re-evaluated
+
+2026-11-28. Stage 1's verdict rested on three flaws of the evaluation, not of the policy: a
+primary measure that ignored where the robot stands (the policy delivered from outside ±70° in
+44 to 48 % of set B's deliveries and scored 1.22 s), a set A whose occupied flag contradicted
+the hand in 102 of its 204 episodes, and a stop rule that rule version 2 (7 `stopped` and 24
+`no_route` on set B) would itself fail. Stage 1b fixes all three as the user decided, fixes the
+causes of the stops and the missing routes in the shared code, retrains five seeds on the new
+measure and re-evaluates every decider. No Gazebo, no new library. **Every result is a result
+in the kinematic simulator.**
+
+### The new primary measure: `delivery_outside_70_sec`
+
+The time the robot base is outside ±70° (`view_limit`) of the person's true facing, **over the
+whole delivery**: from the first base pose within `delivery_radius` = 2.0 m of the torso axis
+(from then on every tick counts, at any distance, in any phase, standing still included) to the
+release (the detach: `on_grasp_state("detached", now)` in Gazebo, `on_release(now)` in the
+simulator, which has no TCP); without a release to the first RETREAT (a timeout's retreat),
+else to the window's close; 0 when the base never came within 2.0 m. The span is
+`delivery_window_sec`. Both are columns 49 and 50 of the results file (`STAGE_1B_COLUMNS`),
+computed by the one `EpisodeMetrics` class, so the Gazebo recorder (parameter
+`delivery_radius`) and the simulator give the same definition; older files load with both
+empty and are refused for appending.
+
+**Why from 2.0 m.** Counting from the first TRANSIT adds 4.4 to 10.7 s to every decider: the
+choice, the plan, the turn and the stand at `nav_away_pose`, 2.65 m from the person, whose
+bearing is outside ±70° at every facing in [0°, 90°). From 2.0 m nothing can hide where the
+robot stands: the farthest pre-standoff is 0.9 + 0.394 + 0.30 = 1.594 m from the torso axis, so
+every wait, offer and standoff is inside, while the away pose (2.58 m or more under ±0.05 m
+scene shifts) is outside; the first entry lies on the away pose's side, so the crossing to the
+front is counted. Its geometric twin `route_delivery_time` (the samples of `route_view_times`,
+counted from the first one within 2.0 m) gives the table's `best delivery 70 (s)` and the
+policy's per-slot feature (below).
+
+**Against Gazebo** (`fit_handover_sim.py check-survey`, `test_handover_episode_fidelity.py`).
+The 204 final Gazebo rows have no trajectory, but the Stage 0.5 scan survey recorded four full
+episodes (rule version 1, facings 0°, 30°, 60°, 90°, right hand): `/odom`, the true body pose and
+every phase. `survey-fixture` replays each bag, opened read-only, through `EpisodeMetrics`
+(the messages' header stamps as the clock: sim time, the recorder's own; the detach 0.11 s after
+RELEASE from the episode log) into `test/data/handover_stage0_5_survey_delivery.csv`; its
+self-check reproduces the survey rows' `time_outside_70_sec` within 0.02 s (limit 0.3 s). The
+simulator, rule version 1 with the same seeds, is within 2.0 s in all four
+(`~/.ros/handover_results/stage1b/fidelity/survey.md`):
+
+| Episode (facing) | Gazebo (s) | simulator (s) | difference (s) |
+|---|---|---|---|
+| 4 (0°) | 40.12 | 40.10 | −0.02 |
+| 12 (30°) | 50.61 | 52.45 | +1.84 |
+| 20 (60°) | 1.48 | 1.55 | +0.07 |
+| 28 (90°) | 0.00 | 0.00 | 0.00 |
+
+Unverified until Stage 2: rule versions 2 to 4, the policies, episodes without a hand, long
+waits and shifted scenes. The fidelity gate (`check`) prints Stage 1's table byte for byte after
+every Stage 1b change.
+
+### Test sets and the verdict
+
+- **Set A**: the 34 Gazebo conditions × repetitions 0, 1, 2 with the occupied flag that agrees
+  with the hand (occupied = no hand extends, the cue's mode), no misreading: 102 episodes.
+- **Set A_stress**: the same 102 with the flag that disagrees: reported under the heading
+  "stress set: not in the verdict".
+- **Set B**: `test_set_b()` unchanged (the same 1000 specs and seeds; the rows differ from
+  Stage 1's because the shared code changed).
+
+`analyze_handover_results.py --stage1b` decides, against each rule version N, on sets A and B
+(a set without rows fails the claim): (1) the paired difference of `delivery_outside_70_sec`
+(policy minus rule, hand-extends feasible episodes both deliver) at most −2.0 s; (2) success
+on feasible episodes at most 0.10 below rule N's; (3) no more `stopped` episodes than rule
+version 2 on the set; each for the mean over the five seeds and for four of the five; (4) every
+other locked metric (the old primary among them), the share of deliveries from outside ±70°
+(threshold 0.05) and the episodes with any violation (threshold 0) listed, and any worse than
+rule N by more than its threshold named in the sentence. Policies are grouped in families by
+their row label (`stage1_seed<k>`: the Stage 1 policies re-evaluated as they are;
+`stage1b_seed<k>`: the retrained ones), one verdict per family; `--stage1` keeps Stage 1's
+protocol and reproduces `stage1_tables.md` byte for byte.
+
+### The causes of the stops and the missing routes, and their fixes
+
+Diagnosed on set B's episodes before any change; each fix has a regression test.
+
+| Cause | Episodes (Stage 1, set B) | Fix |
+|---|---|---|
+| A. one noisy tick of measured clearance under `stop_distance` ended a scripted leg for good (Gazebo recomputes the stop every tick) | rule 2: 76, 464, 580, 860 | the simulator holds the base on such ticks and goes on above them; a leg fails only at its drive timeout |
+| B. the person turned less than `rechoose_facing` (35°) and made the chosen standoff non-free; the base parked there | rule 2: 338, 752 (and 76, 464, 580, 860); policy 562 seed 0 | both wait loops (the simulator and `handover_baseline.await_hand`) re-choose a standoff that has been non-free on **every poll for 0.5 s** (`NON_FREE_HOLD_SEC`) while re-choices are left |
+| C. the person turns towards the robot during the MPC's reach; the stop then blocks every motion | rule 2: 286; policy 562 seeds 1 to 4 | a real limit of the scene and the hard stop, left; the simulator's MPC move now holds the base on stopped ticks, as Gazebo's gate does |
+| D. `no_route`: waypoints only at the start's or the goal's yaw; the passage south of the chair is free at 135° only | rule 2: 23 of 24 | `core.route` searches again with waypoints at 8 fixed headings (k × 45°) when both default searches find nothing (rule versions 2 to 4 and the policy; version 1 unchanged) |
+| E. no route by either search where a 5 cm grid finds one | rule 2: 866 | left |
+
+**The 0.5 s hold is the user's decision of 2026-11-28, a change to the plan.** Re-choosing at the
+first non-free poll also fired on measurement noise: on set B, rule version 2 re-chose in 51 of
+855 episodes without any turn (1 % at noise σ under 2.5 mm, 11 % at 7.5 to 10 mm), and 7
+handovers and 2 timeouts became `no_standoff` (the re-choice saw no usable standoff on its
+noisy sample). With the hold: 3 such re-choices, none lost, every real-turn re-choice kept.
+
+Effect on rule version 2, set B (same 1000 episodes): `stopped` 7 → 1 (286, cause C), `no_route`
+24 → 1 (866, cause E), `failed` 4 → 0, successes 485 → 501. The 562 episode of the Stage 1
+policies now hands over in all five seeds; in seeds 1 to 4 the measured clearance flickers
+around 0.15 m during the retreat (noise), the base moves on the ticks above it and the row
+records 0.1 s of `viol_stop_distance_sec` (success 0): Gazebo's safety node acts on the
+measured person too.
+
+### Reward, observation and training
+
+The reward's view term costs `delivery_outside_70_sec` (−0.02 per s, `VIEW_COST_COLUMN`);
+every other term, γ, the distribution, the hyperparameters, 8 environments and seeds 0 to 4
+stay. The per-slot feature `path_outside_70` is versioned: observation version 2 computes it
+with `route_delivery_time` along the same direct path (the size stays 399); `policy.npz`
+carries `observation_version`, and a file without it (Stage 1's) observes as version 1.
+`validation.csv` gains `delivery_primary_mean_sec`. Budget 300000 steps; the pre-stated
+extension: every seed continues to 600000 if any seed's `delivery_primary_mean_sec` fell by more
+than 2.0 s between 250000 and 300000 steps.
+
+### Results (Stage 1b)
+
+2026-11-28, **in the kinematic simulator**. Five seeds trained to 301056 steps each (8183 to
+12158 s, 2.3 to 3.4 h, all five at once; commit `b6613c2`); the validation delivery measure was
+flat at 11 to 13 s from 50000 steps on, and no seed's fell by more than 2.0 s between 250000
+and 300000 steps (largest +0.55 s), so the extension did not apply. Fourteen deciders (rule
+versions 1 to 4, the five Stage 1 policies as they are, `stage1_seed<k>`, and the five retrained
+ones, `stage1b_seed<k>`) × sets A, A_stress and B: 42 result directories of
+`~/.ros/handover_results/stage1b/sim/`, tables `stage1b_tables.md`; a family is the mean over
+its five seeds [minimum, maximum].
+
+**Verdicts:**
+
+- **In the kinematic simulator, the Stage 1b policy is not meaningfully better than any rule
+  version**, and fails one rule only: rule 3 on set A. Four of its five seeds have 3 `stopped`
+  episodes on set A, rule version 2 none; the 3 are one condition repeated (set A has no noise,
+  so its repetitions give identical rows), not three independent failures. Rules 1 and 2 hold against every version on both sets
+  (paired `delivery_outside_70_sec` against version 2: −17.1 s on A, −9.1 s on B; success
+  equal).
+- **In the kinematic simulator, the Stage 1 policy, re-evaluated as it is, is meaningfully better
+  than every rule version** (in view by up to 15.9 s against version 2), worse in
+  `person_reach_m` (+0.039 m against version 2) and in the share of deliveries from outside
+  ±70° (+0.116), and against versions 1, 3 and 4 also in `outside_70_fraction`.
+
+| Set A (102: flag agrees; 78 feasible) | rule 1 | rule 2 | rule 3 | rule 4 | Stage 1 policy | Stage 1b policy |
+|---|---|---|---|---|---|---|
+| success on feasible episodes | 56/78 | 75/78 | 73/78 | 73/78 | 0.969 [0.846, 1] | 0.962 [0.962, 0.962] |
+| `stopped` episodes | 6 | 0 | 0 | 0 | 0 | 3, 3, 3, 0, 3 |
+| primary: `delivery_outside_70_sec`, hand-extends, delivered (s) | 18.1 | 29.6 | 20.2 | 20.2 | 13.5 [11.7, 16.3] | 12.5 [7.86, 17.8] |
+| Stage 1's `time_outside_70_sec`, same rows (s) | 14.7 | 24.9 | 17.6 | 17.6 | 1.46 [0.878, 2.21] | 8.27 [2.63, 15.3] |
+| `person_reach_m`, delivered | 0.350 | 0.391 | 0.365 | 0.365 | 0.430 [0.416, 0.444] | 0.363 [0.339, 0.376] |
+| `duration_sec`, delivered | 112 | 116 | 120 | 111 | 95.2 [88.4, 98.5] | 106 [94.5, 114] |
+| deliveries from outside ±70° | 0.32 | 0.32 | 0.18 | 0.18 | 0.36 to 0.46 | 0.16 to 0.32 |
+
+| Set B (1000; 544 feasible) | rule 1 | rule 2 | rule 3 | rule 4 | Stage 1 policy | Stage 1b policy |
+|---|---|---|---|---|---|---|
+| success on feasible episodes | 351/544 | 472/544 | 472/544 | 472/544 | 0.858 [0.846, 0.869] | 0.868 [0.858, 0.881] |
+| `stopped` episodes | 92 | 1 | 1 | 1 | 0 | 0 |
+| episodes with a violation | 92 | 1 | 2 | 2 | 0 to 1 | 3 to 8 |
+| primary (s) | 12.8 | 20.9 | 18.0 | 18.3 | 14.2 [13.7, 15.1] | 11.7 [11.3, 12.5] |
+| Stage 1's `time_outside_70_sec` (s) | 8.86 | 14.2 | 12.0 | 12.2 | 1.22 [1.08, 1.55] | 4.06 [3.44, 5.00] |
+| `person_reach_m`, delivered | 0.367 | 0.394 | 0.390 | 0.389 | 0.422 [0.416, 0.426] | 0.398 [0.398, 0.400] |
+| `duration_sec`, delivered | 95.4 | 99.7 | 98.4 | 97.6 | 82.3 [80.8, 84.8] | 86.1 [83.8, 87.2] |
+| deliveries from outside ±70° | 0.21 | 0.36 | 0.30 | 0.32 | 0.44 to 0.48 | 0.36 to 0.39 |
+
+The stress set (A_stress, not in any verdict): success on feasible episodes rule 2 75/78, the
+Stage 1 policy 0.723 [0.692, 0.769], the Stage 1b policy 0.792 [0.692, 0.885]; neither family
+stops there.
+
+What the numbers say, and what they do not:
+
+- **The evaluation alone reverses Stage 1's verdict on the Stage 1 policy.** Its success on the
+  agreeing set A is 0.969 (Stage 1's set A mixed in the disagreeing half: 0.846), its set B stop
+  is gone (episode 562 now hands over after the Stage 1b fixes), and under the new measure it
+  still beats every rule by more than 2 s. Its gain is partly where it stands: it delivers from
+  outside ±70° more often than any rule and the person reaches further.
+- **The new reward moved the retrained policy to the front.** It has the lowest delivery measure
+  of all deciders on both sets, delivers from outside ±70° about as often as rule version 2
+  (0.36 to 0.39 against 0.36 on B), and the person reaches as far as with rule version 2.
+- **Its stops are one condition, cause C.** All 12 are episode 33 of set A (facing 30°, right
+  hand, the 45.8° step turn), in each repetition, in the retreat (`back to the pre-standoff`,
+  minimum clearance 0.149 m). Traced in seed 0, repetition 0: the policy answers OFFER at its
+  first decision at the pre-standoff (65.6 s), before the hand is out, for a near-frontal
+  standoff (14°); the MPC's reach begins at 66.05 s, the person's 45.8° turn comes at 66.30 s
+  and makes the standoff non-free, the reach ends 0.149 m from the knees, and with no noise in
+  set A the stop holds the base for the whole drive timeout of the retreat. The 0.5 s hold of
+  the free-standoff check plays no part: with it at 0 the episode, and set B's violation
+  episodes of seed 0, give the same rows. Rule version 2 waits for the hand there, sees the
+  turn (over 35°), re-chooses and finds no standoff (`no_standoff`, not a stop); the fifth seed
+  also re-chooses and ends `no_standoff`; the Stage 1 policy hands over from 44°, where the turn
+  does not reach the base. On set B the same situation ends with the
+  base moving on the noisy ticks above the stop distance: 3 to 8 episodes per seed with 0.05 to
+  0.35 s of `viol_stop_distance_sec` (rule version 2: 1), named by rule 4.
+- **Stage 1's measure still shows its blind spot**: the Stage 1 policy scores 1.2 to 1.5 s on it
+  and 13.5 to 14.2 s on the new one.
+
+Next steps this suggests (not done here): handle cause C in the shared code before more
+training (hold the MPC's reach while the person turns towards the base, or back off along the
+approach instead of standing at the stop distance), which both families' violations and the
+retrained policy's stops come from; then Stage 2 in Gazebo with one policy file.
+
+### How to run (Stage 1b)
+
+```bash
+OUT=~/.ros/handover_results/stage1b; S1=~/.ros/handover_results/stage1
+python3 src/ranger_sim/tools/fit_handover_sim.py check --out $OUT/fidelity/gate.md   # Stage 1's table
+python3 src/ranger_sim/tools/fit_handover_sim.py check-survey --out $OUT/fidelity/survey.md
+PYTHONNOUSERSITE=1 ~/.venvs/handover-train/bin/python src/ranger_sim/tools/train_handover_policy.py \
+    --seed 0 --out $OUT/train/seed0
+python3 src/ranger_sim/tools/run_handover_sim_batch.py --set A --decisions rule2 --jobs 16 \
+    --out $OUT/sim/rule2_A                                # sets A, A_stress, B
+python3 src/ranger_sim/tools/run_handover_sim_batch.py --set B --jobs 16 --label stage1b_seed0 \
+    --decisions policy:$OUT/train/seed0/policy.npz --out $OUT/sim/stage1b_seed0_B
+python3 src/ranger_sim/tools/analyze_handover_results.py $OUT/sim/* --stage1b --out $OUT/stage1b_tables.md
+```
+
 ## Known limitations
 
 - **The simulator is an approximation fitted to one scene and two rule versions.** It passed
@@ -271,11 +491,24 @@ policy file (`policy_weights:=`).
   in [0°, 90°], shifted scenes, the occupied cue), where nothing was checked against Gazebo.
 - **The MPC is a duration and a park pose.** A policy may exploit that stand-in (standoffs
   whose real reach would differ); only Stage 2 in Gazebo can tell.
-- **The primary measure can be gamed.** It counts TRANSIT and APPROACH within 1.5 m of the
-  person only: a standoff at ±90° and 0.9 m has its pre-standoff outside that radius and scores
-  about 0 s while the handover itself happens outside ±70°. The thresholds are locked and stay;
-  the tables report `offer_bearing_deg` and the share of deliveries from outside ±70° next to
-  the verdict.
+- **Stage 1's primary measure could be gamed.** `time_outside_70_sec` counts TRANSIT and
+  APPROACH within 1.5 m of the person only: a standoff at ±90° and 0.9 m has its pre-standoff
+  outside that radius and scores about 0 s while the handover itself happens outside ±70°.
+  Stage 1b replaced it as the primary (`delivery_outside_70_sec`, above); it stays as a
+  secondary metric, and the tables report the share of deliveries from outside ±70°.
+- **The new measure's agreement with Gazebo rests on four episodes** of rule version 1 (the
+  scan survey, the only Gazebo data with a trajectory). Rule versions 2 to 4, the policies,
+  episodes without a hand, long waits and shifted scenes are unverified against Gazebo until
+  Stage 2. A route that detours beyond 2.0 m before it first comes inside would hide that part
+  (routes are shortest; `delivery_window_sec` is in every row).
+- **Cause C stays**: a person who turns towards the robot during the MPC's reach can bring the
+  clearance under the stop distance, and the hard stop then blocks every motion, away too (rule
+  version 2: episode 286 of set B). The simulator's held MPC base may still deliver where
+  Gazebo's reach would time out. Episode 866's missing route (a free path exists on a 5 cm grid)
+  stays too.
+- **The 0.5 s hold of the free-standoff re-choice** (`NON_FREE_HOLD_SEC`) leaves 3 of 855
+  no-turn episodes of set B re-choosing on noise (rule version 2) and delays a real re-choice
+  by 0.5 s.
 - **Less time out of view can be bought with more reach** (the person's arm): the verdict names
   every locked metric that got worse.
 - **The occupied cue's probabilities are invented** (starting values); the results are split by
@@ -295,16 +528,17 @@ policy file (`policy_weights:=`).
 
 | File | What |
 |---|---|
-| `src/ranger_sim/scripts/handover_episode.py` | the simulator: `KinematicEpisode`, `run_episode`, `ScriptedLeg`, `park_pose`, `shifted_config`, `route_view_times` |
-| `src/ranger_sim/scripts/handover_person.py`, `handover_metrics.py` | the person script and the recorder's metrics without ROS (re-exported by the nodes) |
+| `src/ranger_sim/scripts/handover_episode.py` | the simulator: `KinematicEpisode`, `run_episode`, `ScriptedLeg`, `park_pose`, `shifted_config`, `route_view_times`, `route_delivery_time` |
+| `src/ranger_sim/scripts/handover_person.py`, `handover_metrics.py` | the person script and the recorder's metrics without ROS (re-exported by the nodes); the delivery measure (Stage 1b) |
 | `src/ranger_sim/scripts/handover_rules_v3.py` | rule versions 3 and 4, `make_rules` |
 | `src/ranger_sim/scripts/handover_policy.py` | features, masks, `forward`, `PolicyDecisions` (NumPy only) |
 | `src/ranger_sim/scripts/handover_env.py` | `HandoverEnv`, `sample_spec`, the sets, the reward |
 | `src/ranger_sim/config/handover_sim.yaml` | the timing, the distribution, the reward, the seeds |
 | `src/ranger_sim/config/handover_train_requirements.txt` | the pinned training libraries |
-| `src/ranger_sim/tools/fit_handover_sim.py` | fit, gate, fixture |
-| `src/ranger_sim/tools/run_handover_sim_batch.py` | the simulator's batches (sets baseline, A, B; rules and policies) |
+| `src/ranger_sim/tools/fit_handover_sim.py`, `handover_survey.py` | fit, gate, fixture; the scan survey's replay and `check-survey` (Stage 1b) |
+| `src/ranger_sim/tools/run_handover_sim_batch.py` | the simulator's batches (sets baseline, A, A_stress, B; rules and policies; `--label`) |
 | `src/ranger_sim/tools/setup_handover_venv.sh`, `train_handover_policy.py`, `export_handover_policy.py` | the environment, the training, the export |
-| `src/ranger_sim/tools/handover_stage1_tables.py` | `analyze_handover_results.py --stage1`: the tables and verdicts |
+| `src/ranger_sim/tools/handover_stage1_tables.py` | `analyze_handover_results.py --stage1` and `--stage1b`: the tables and verdicts |
 | `src/ranger_sim/test/data/handover_stage0_5_final_rows.csv` | the gate's committed Gazebo rows |
+| `src/ranger_sim/test/data/handover_stage0_5_survey_delivery.csv` | the scan survey's four replayed episodes (Stage 1b) |
 | `src/ranger_sim/test/test_handover_episode*.py`, `test_fit_handover_sim.py`, `test_run_handover_sim_batch.py`, `test_handover_rules_v3.py`, `test_handover_policy.py`, `test_handover_env.py`, `test_train_handover_policy.py` | tests (the last two need the training environment) |

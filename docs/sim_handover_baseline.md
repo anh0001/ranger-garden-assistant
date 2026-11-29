@@ -901,6 +901,20 @@ three changes:
 `PRIMARY_THRESHOLD_SEC`, `SUCCESS_MARGIN`) with the pooled within-condition SD of the rows
 it reads beside each value, for context only.
 
+**Changed by the user on 2026-11-28 (Stage 1b; locked).** The thresholds above stand, with
+three changes for the simulator's verdict (`LOCKED_1B`, `--stage1b`;
+[`sim_handover_policy.md`](sim_handover_policy.md#stage-1b-the-evaluation-fixed-then-retrained-and-re-evaluated)):
+
+- The **primary measure** is `delivery_outside_70_sec`: the time the base is outside ±70° of
+  the person's facing over the whole delivery, from the first base pose within 2.0 m of the
+  torso axis to the release, standing still included (the recorder's columns 49 and 50,
+  parameter `delivery_radius`). Its threshold stays 2 s; `time_outside_70_sec` stays as a
+  secondary metric under its name.
+- **Test set A** uses the occupied flag that agrees with the hand; the episodes where it
+  disagrees are reported as a stress set, outside the verdict.
+- **The stop rule is relative**: a policy may not have more `stopped` episodes than rule
+  version 2 on the same set.
+
 ## Known limitations
 
 - **Nav2 legs** (`use_nav:=true`): in Gazebo Nav2 (RotationShim + MPPI, the
@@ -982,11 +996,11 @@ default: the rules of `rule_version`, which now takes 1 to 4).
 | `src/ranger_sim/scripts/handover_safety.py` | `SafetyRules`, the hard limits node |
 | `src/ranger_sim/scripts/handover_baseline.py` | the rule baseline (a `WbmpcReachDemo`) |
 | `src/ranger_sim/scripts/handover_recorder.py` | the recorder node (`EpisodeMetrics` and the columns live in `handover_metrics.py` since Stage 1) |
-| `src/ranger_sim/scripts/handover_metrics.py` | `EpisodeMetrics`, the 48 columns, `write_row` (Stage 1; no rclpy) |
+| `src/ranger_sim/scripts/handover_metrics.py` | `EpisodeMetrics`, the 50 columns, `write_row` (Stage 1, 1b; no rclpy) |
 | `src/ranger_sim/scripts/handover_rules_v3.py` | rule versions 3 and 4, `make_rules` (Stage 1) |
 | `src/ranger_sim/scripts/handover_policy.py` | the learned policy's NumPy side (`policy_weights`, Stage 1) |
 | `src/ranger_sim/launch/handover_baseline.launch.py`, `handover_common.py` | the launch |
 | `src/ranger_sim/config/handover.yaml` | every threshold with its source |
 | `src/ranger_sim/tools/run_handover_batch.py` | the episode sets, repetitions, retry, resume |
-| `src/ranger_sim/tools/analyze_handover_results.py` | every table, the feasibility, the fault verdicts, the locked thresholds; `--stage1` (Stage 1) |
+| `src/ranger_sim/tools/analyze_handover_results.py` | every table, the feasibility, the fault verdicts, the locked thresholds; `--stage1` (Stage 1), `--stage1b` (Stage 1b) |
 | `src/ranger_sim/test/test_handover_*.py`, `test_person_proxy.py`, `test_run_handover_batch.py`, `test_analyze_handover_results.py` | tests (`test_handover_sim.py`: Gazebo, GPU) |
