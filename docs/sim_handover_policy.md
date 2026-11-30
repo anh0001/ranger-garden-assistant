@@ -204,8 +204,20 @@ python3 src/ranger_sim/tools/run_handover_sim_batch.py --set A --decisions rule4
     --out ~/.ros/handover_results/stage1/sim/rule4_A
 python3 src/ranger_sim/tools/analyze_handover_results.py ~/.ros/handover_results/stage1/sim/* \
     --stage1 --out ~/.ros/handover_results/stage1/stage1_tables.md
-# Stage 2, not run in Stage 1 (Gazebo):
-#   ros2 launch ranger_sim handover_baseline.launch.py policy_weights:=<policy.npz>
+# Stage 2 (Gazebo): a decider per directory, the agreeing cue, a bag per episode; a policy
+# from a named copy of its weights (the file's stem is the rows' policy label)
+S2=~/.ros/handover_results/stage2
+python3 src/ranger_sim/tools/run_handover_batch.py --set baseline --rule-version 2 --repetitions 0 \
+    --seed 0 --occupied agree --bag --resume \
+    --policy-weights $S2/weights/stage1b_seed1.npz --out $S2/gazebo/stage1b_seed1
+# Stage 2 held-out reaction delays (simulator): B_fast | B_slow | B_slow_limit
+python3 src/ranger_sim/tools/run_handover_sim_batch.py --set B_slow --decisions rule2 --jobs 16 \
+    --out $S2/sim/rule2_B_slow
+# Stage 2 report and cause C trace: result DIRECTORIES only, a _fill after its main directory
+python3 src/ranger_sim/tools/analyze_handover_results.py $S2/gazebo/rule2 ... $S2/sim/*/ \
+    --stage2 --out $S2/stage2_tables.md
+python3 src/ranger_sim/tools/handover_stage2_bags.py $S2/gazebo/*/ $S2/gazebo_turn/*/ \
+    --out $S2/cause_c.md
 ```
 
 ## Results
@@ -587,28 +599,161 @@ held-out sets are `run_handover_sim_batch.py --set B_fast | B_slow | B_slow_limi
 
 Written after the runs.
 
+2026-11-30. The chain ran from 2026-11-29 21:55 to 2026-11-30 06:56 (9.0 h); one fill, written
+into `stage2/reruns.md` before it ran, gave Stage 1 seed 4 its conditions 22, 23, 32 and 33
+(both attempts had failed before TRANSIT: bringups, `attach object`), 07:20 to 07:36. **114
+Gazebo episodes with a final row**: 34 per decider in repetition 0 and 4 per decider in
+repetitions 1 and 2 of conditions 32 and 33; no episode was rerun for its outcome. Tables:
+`~/.ros/handover_results/stage2/stage2_tables.md`; the trace: `cause_c.md` / `cause_c.csv`
+(150 rows: every attempt; the 22 missing bags are the `bringup_failed` attempts, which start no
+recorder). Every Gazebo number below is **in Gazebo, one repetition** (repetitions 1 and 2 only
+in Q4 and Q1); every simulator number **in the kinematic simulator**.
+
+**Q1, hard limits.** In all 114 Gazebo episodes (38 per decider) every hard-limit column is 0,
+`viol_stop_distance_sec` is 0, no episode is `stopped` and none has a scan stop. No failure of
+the hard layer.
+
+**Q2, simulator against Gazebo** (repetition 0; differences Gazebo minus simulator):
+
+| | rule 2 | Stage 1 seed 4 | Stage 1b seed 1 |
+|---|---|---|---|
+| (a) outcomes agree | 34 of 34: inside | 34 of 34: inside | 33 of 34 (0.971): inside; condition 33 handover in Gazebo, `stopped` in the simulator |
+| (b) groups outside 2.0 s | 2 of 9: facing 30 hand (3.04 s; conditions 8 −4.49, 9 −3.84 s), facing change (3.7 s; 32 −2.25, 33 +5.15 s) | 2 of 9: facing 0 hand (4.45 s; 0, 1, 4, 5 between −4.0 and −4.9 s), facing 30 hand (2.35 s; 12 −5.04, 13 −3.79 s) | 1 of 9: facing 30 no hand (2.28 s; 14 +4.01, 15 +3.56 s) |
+| (c) duration within 10 % | 9 of 9 groups | 9 of 9 | 9 of 9 |
+| (d) `min_clearance_m` within 0.02 m | 23 of 34; facing 60 (16 to 23) +0.030 to +0.065 m, conditions 2, 6, 7 −0.021 m | 31 of 34; 18 +0.042, 19 +0.039, 2 −0.021 m | 26 of 33; 20 to 23 +0.028 to +0.032, 2 and 6 −0.021, **32 −0.070 m** |
+
+The outcomes agree as well as the gate's yardstick asks; the delivery measure is off by more
+than 2 s in five of 27 groups (Gazebo's policies deliver 4 to 5 s sooner at facing 0 and 30 with
+a hand); the park position differs by up to 0.07 m (Stage 1b seed 1 parked closer in Gazebo in
+condition 32: 0.220 m against 0.290 m).
+
+**Q3, the simulator's ordering: does not hold in Gazebo on these 34 conditions.**
+
+| family (seed) | backend | (1) paired delivery difference | (2) success difference | (3) `stopped` / rule 2 |
+|---|---|---|---|---|
+| Stage 1 (seed 4) | Gazebo | −18.7 s: holds | +0.038: holds | 0 / 0: holds |
+| Stage 1 (seed 4) | simulator | −17.8 s: holds | +0.038: holds | 0 / 0: holds |
+| Stage 1b (seed 1) | Gazebo | −21.1 s: holds | +0.038: holds | 0 / 0: holds |
+| Stage 1b (seed 1) | simulator | −21.7 s: holds | 0.000: holds | 1 / 0: does not hold |
+
+Stage 1 seed 4 gives the same three readings in both. Stage 1b seed 1 differs in reading (3)
+only: its one simulator stop (condition 33) is a handover in Gazebo. One repetition of one seed:
+this says the stop did not carry over here, not that Stage 1b is better in Gazebo.
+
+**Q4, cause C in conditions 32 and 33** (`cause_c.md`; the turn's time minus the decision's,
+the APPROACH edge; the person turns 45.8° in every episode):
+
+| decider | condition | stop reproduced | order flipped | reach stays above | turn − decision (s) | min clearance (m) |
+|---|---|---|---|---|---|---|
+| Stage 1 seed 4 | 32 | 0 | 2 (r1, r2) | 1 (r0) | +0.05, −0.60, −0.60 | 0.359 to 0.365 |
+| Stage 1 seed 4 | 33 | 0 | 0 | 3 | +0.71, +0.72, +0.72 | 0.261 to 0.265 |
+| Stage 1b seed 1 | 32 | 0 | 0 | 3 | +0.67, +0.67, +0.70 | 0.220 to 0.238 |
+| Stage 1b seed 1 | 33 | 0 | 0 | 3 | +1.60, +0.72, +0.75 | 0.157, 0.161, 0.160 |
+
+**Stop reproduced in 0 of 12 policy episodes.** In Stage 1b seed 1's condition 33, the
+simulator's stop (0.1489 m, 1 mm under the stop distance), the reach stood 7 to 11 mm above it
+in all three repetitions; the raw `/handover_safety/scale_reason` strings of the three bags never
+read `stop distance` (they read `gate not governed`, `person data stale`, `tcp position unknown
+or stale`, `no scale request`, empty, and once `scan: object where no person is measured`), and
+the rows have `safety_stops` 0 and `viol_stop_distance_sec` 0. So the gate scale was never 0
+after the decision, and the blocked-retreat columns are 0 **because the mechanism was not
+exercised**, not because a retreat under the stop distance works. The margin (7 to 11 mm) is
+smaller than the simulator-to-Gazebo park difference seen in the same family (0.070 m in
+condition 32) and inside the park model's error (0.019 m mean): the simulator's stop is inside
+that error, as pre-stated. Stage 1 seed 4's condition 32 sits on the edge of the order: the turn
+came 0.05 s after the decision in repetition 0 (the resolution of an unstamped phase edge) and
+0.60 s before it in repetitions 1 and 2. Rule version 2 (context, not a reading): condition 32
+three handovers after one re-choice (the turn about 9 s after TRANSIT, long before its decision
+at about 123 s; order flipped 3 of 3; min clearance 0.354 to 0.355 m); condition 33 `no_standoff`
+three times, as in Stage 0.5.
+
+**Rule version 2 against Stage 0.5**: the outcome changed in 0 of 34 conditions (each equals all
+three Stage 0.5 repetitions); `time_outside_70_sec` and `min_clearance_m` lie within or next to
+Stage 0.5's range; the facing-change durations differ most (32: 172 s against 175 [175, 182] s;
+33: 54.8 s against 50.4 [50.2, 51.6] s).
+
+**Held-out reaction delays (in the kinematic simulator)**: both families **robust** on `B_fast`,
+`B_slow` and `B_slow_limit` (`stage2/sim/held_out_tables.md`). `B_slow_limit` is a near miss for
+Stage 1b: success against rule version 2 per seed −0.059, −0.116, −0.066, −0.083, −0.081 (mean
+−0.081 against the 0.10 margin; seed 1 alone fails), every seed losing 33 to 68 hand-extends
+episodes to the take timeout where rule version 2 loses 1 and Stage 1 none. The probe of the plan
+traced seed 1's 68 to offers answered at 0.0 s of waiting with the hand not yet out.
+
+**Notes after the runs.** (2026-11-30) The analysis tools were given result directories only
+(`dir/*/`, not `dir/*`): a CSV file given as an argument is read as rows, and the smoke run's own
+`trace.csv` became a phantom decider. One sentence of `handover_stage2_tables.py` (the Q3 line)
+was reworded after `d6ccf92`, before `stage2_tables.md` was rendered, because "does not hold"
+followed by the definition of "holds" read as a contradiction; no computation changed.
+
+### What this means for cause C
+
+**Seen in Gazebo** (conditions 32 and 33, 12 policy episodes): no stop. The reach that the
+simulator stopped (Stage 1b seed 1, condition 33) stood 7 to 11 mm above the stop distance three
+times, the turn 0.7 to 1.6 s after the decision; seconds at gate scale 0 after the decision, MPC
+blocked and retreat legs blocked: 0 in every episode; all twelve delivered.
+
+**Already shown before Stage 2.** Stage 0.5 in Gazebo, rule version 1: both conditions ended
+`stopped` in the drive to the pre-standoff (0.1424 and 0.1455 m, 0.148 and 0.10 s under the stop
+distance). In the simulator, set B: violation episodes rule version 2 1, Stage 1 seed 4 1, Stage
+1b seed 1 6; `stopped` rule version 2 1 (episode 286), the two policies 0; set A: Stage 1b seed 1
+`stopped` 3 times (condition 33 in every repetition).
+
+**What the held-out sets add.** Offering before the hand is out is the policies' habit (the
+plan's probe: Stage 1 seed 4 in 362 of its 434 handovers at [6.0, 8.0] s, Stage 1b seed 1 in all
+68 of its timeouts); it costs Stage 1b 33 to 68 timeouts per seed once the person is slow, and it
+is what puts the reach before the person's turn in conditions 32 and 33.
+
+**The two options (decided later by the user; nothing implemented):**
+
+1. *In the hard layer, let the base move away from the person while under the stop distance*
+   (`handover_safety.final_scale` returns 0 for every motion today; a change to the locked hard
+   limits). For: Stage 0.5's two rule version 1 stops and the simulator's Stage 1b stops are all
+   a base that cannot leave once under 0.15 m; a motion that only increases the clearance would
+   end them. Against: Stage 2 never exercised it (0 of 12 under 0.15 m in Gazebo); it loosens a
+   locked limit, and whether a stop happens at all here depends on millimetres that the
+   simulator does not model (park error 0.019 m mean, 0.070 m in condition 32).
+2. *In the decision layer, do not start or continue the reach while the person turns.* For: every
+   near-stop comes from a reach started 0.7 to 1.6 s before the turn (the simulator's, and Gazebo's
+   0.157 to 0.161 m); rule version 2, which waits for the hand, re-chose after the turn and stayed
+   at 0.354 m or more; the held-out sets show the cost of offering before the hand is out. Against:
+   the margins are sub-second and run to run (Stage 1 seed 4, condition 32: +0.05 s, then −0.60 s
+   twice), so a turn signal must arrive within about 0.6 s to matter; holding the reach costs
+   delivery time, which is where the policies gain 18 to 21 s over rule version 2 on these
+   conditions.
+
+Opinion (one sentence, not a result): option 2 addresses the cause the data shows and leaves the
+locked hard limits as they are, so it is the one to try first.
+
 ## Known limitations
 
 - **The simulator is an approximation fitted to one scene and two rule versions.** It passed
   the gate on the 34 Gazebo conditions; the training distribution goes beyond them (any facing
   in [0°, 90°], shifted scenes, the occupied cue), where nothing was checked against Gazebo.
 - **The MPC is a duration and a park pose.** A policy may exploit that stand-in (standoffs
-  whose real reach would differ); only Stage 2 in Gazebo can tell.
+  whose real reach would differ). Stage 2 checked two policies' standoffs in Gazebo on the 34
+  conditions: every reach delivered, but the park position differed from the simulator's by up
+  to 0.07 m.
 - **Stage 1's primary measure could be gamed.** `time_outside_70_sec` counts TRANSIT and
   APPROACH within 1.5 m of the person only: a standoff at ±90° and 0.9 m has its pre-standoff
   outside that radius and scores about 0 s while the handover itself happens outside ±70°.
   Stage 1b replaced it as the primary (`delivery_outside_70_sec`, above); it stays as a
   secondary metric, and the tables report the share of deliveries from outside ±70°.
 - **The new measure's agreement with Gazebo rests on four episodes** of rule version 1 (the
-  scan survey, the only Gazebo data with a trajectory). Rule versions 2 to 4, the policies,
-  episodes without a hand, long waits and shifted scenes are unverified against Gazebo until
-  Stage 2. A route that detours beyond 2.0 m before it first comes inside would hide that part
+  scan survey, the only Gazebo data with a trajectory). Stage 2 added rule version 2 and two
+  policies on the 34 conditions (five of 27 condition groups off by more than 2 s); rule versions
+  3 and 4, long waits and shifted scenes stay unverified against Gazebo. A route that detours beyond 2.0 m before it first comes inside would hide that part
   (routes are shortest; `delivery_window_sec` is in every row).
 - **Cause C stays**: a person who turns towards the robot during the MPC's reach can bring the
   clearance under the stop distance, and the hard stop then blocks every motion, away too (rule
   version 2: episode 286 of set B). The simulator's held MPC base may still deliver where
   Gazebo's reach would time out. Episode 866's missing route (a free path exists on a 5 cm grid)
   stays too.
+- **Stage 2 is a probe, not a verdict**: one repetition, one seed per policy family (chosen by
+  validation return, not blind), the 34 conditions with the agreeing flag, no shifted scenes,
+  no person noise; conditions 32 and 33 three times. Cause C was not reproduced in Gazebo (0 of
+  12), with a margin of 7 to 11 mm that is smaller than the simulator's park error; the
+  held-out delays are simulator-only, and their bands were chosen after a probe of three
+  deciders.
 - **The 0.5 s hold of the free-standoff re-choice** (`NON_FREE_HOLD_SEC`) leaves 3 of 855
   no-turn episodes of set B re-choosing on noise (rule version 2) and delays a real re-choice
   by 0.5 s.
@@ -641,7 +786,10 @@ Written after the runs.
 | `src/ranger_sim/tools/fit_handover_sim.py`, `handover_survey.py` | fit, gate, fixture; the scan survey's replay and `check-survey` (Stage 1b) |
 | `src/ranger_sim/tools/run_handover_sim_batch.py` | the simulator's batches (sets baseline, A, A_stress, B; rules and policies; `--label`) |
 | `src/ranger_sim/tools/setup_handover_venv.sh`, `train_handover_policy.py`, `export_handover_policy.py` | the environment, the training, the export |
-| `src/ranger_sim/tools/handover_stage1_tables.py` | `analyze_handover_results.py --stage1` and `--stage1b`: the tables and verdicts |
+| `src/ranger_sim/tools/handover_stage1_tables.py` | `analyze_handover_results.py --stage1` and `--stage1b`: the tables and verdicts (`Stage1(..., backend=)`) |
+| `src/ranger_sim/tools/handover_stage2_tables.py` | `analyze_handover_results.py --stage2`: Q1 to Q4, the rule version 2 regression note, the held-out readings (Stage 2) |
+| `src/ranger_sim/tools/handover_stage2_bags.py` | the cause C trace from the Gazebo bags (Stage 2) |
 | `src/ranger_sim/test/data/handover_stage0_5_final_rows.csv` | the gate's committed Gazebo rows |
 | `src/ranger_sim/test/data/handover_stage0_5_survey_delivery.csv` | the scan survey's four replayed episodes (Stage 1b) |
+| `src/ranger_sim/test/test_handover_stage2_tables.py`, `test_handover_stage2_bags.py` | Stage 2's tests |
 | `src/ranger_sim/test/test_handover_episode*.py`, `test_fit_handover_sim.py`, `test_run_handover_sim_batch.py`, `test_handover_rules_v3.py`, `test_handover_policy.py`, `test_handover_env.py`, `test_train_handover_policy.py` | tests (the last two need the training environment) |

@@ -346,8 +346,9 @@ class Stage2:
         word = HOLDS if same_everywhere else DOES_NOT_HOLD
         return lines + ["", f"**The simulator's ordering {word} in Gazebo on these 34 "
                         "conditions** "
-                        "(each of the three readings has the same result in Gazebo as in the "
-                        "simulator, for every family). One repetition of one seed: not a verdict.",
+                        "(it holds when each of the three readings has the same result in Gazebo "
+                        "as in the simulator, for every family). One repetition of one seed: "
+                        "not a verdict.",
                         ""]
 
     def cause_rows_table(self) -> list[str]:

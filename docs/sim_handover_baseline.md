@@ -269,6 +269,13 @@ python3 src/ranger_sim/tools/run_handover_batch.py --set baseline --rule-version
     --repetitions 1 --out ~/.ros/handover_results/stage0_5/v2_r1 --seed 0 --resume
 python3 src/ranger_sim/tools/run_handover_batch.py --set faults_late \
     --out ~/.ros/handover_results/stage0_5/faults_late --seed 0 --resume
+# Stage 2 (docs/sim_handover_policy.md): --occupied {false,true,agree} (agree: occupied
+# exactly when no hand extends), --policy-weights <named copy>.npz (needs --rule-version 2;
+# its stem labels the rows, so not policy.npz), --bag (a bag of 15 topics per episode in
+# <out>/bag_<tag>/, no /scan, no /joint_states; about 20 MB)
+python3 src/ranger_sim/tools/run_handover_batch.py --set baseline --rule-version 2 \
+    --occupied agree --bag --policy-weights ~/.ros/handover_results/stage2/weights/stage1_seed4.npz \
+    --out ~/.ros/handover_results/stage2/gazebo/stage1_seed4 --seed 0 --resume
 # The tables and the proposals, from the result directories:
 python3 src/ranger_sim/tools/analyze_handover_results.py \
     ~/.ros/handover_results/stage0_5/v*_r* ~/.ros/handover_results/stage0_5/faults_late \
@@ -283,8 +290,9 @@ The results file defaults to `~/.ros/handover_results/handover_<time>.csv`
 ROS domain (50 + index % 50), `ROS_LOCALHOST_ONLY=1` and gz partition, refuses to
 start while an `ign gazebo` runs or the domain lists a ROS node, and stops each
 bringup by its process group and then its session (Gazebo can leave the group).
-It starts only `ros2 launch`, `ros2 control list_controllers` and
-`ros2 node list`, and after each bringup `ros2 daemon stop` (`ros2 control
+It starts only `ros2 launch`, `ros2 control list_controllers`,
+`ros2 node list` and, with `--bag`, `ros2 bag record` (it subscribes only; started once the
+bringup is ready, stopped before it), and after each bringup `ros2 daemon stop` (`ros2 control
 list_controllers` leaves a daemon in every domain) and `fastdds shm clean`.
 Shared-memory files of processes stopped with SIGKILL broke all discovery in
 one domain (53: `ros_gz_sim create` never received `robot_description`, 12
@@ -914,6 +922,19 @@ three changes for the simulator's verdict (`LOCKED_1B`, `--stage1b`;
   disagrees are reported as a stress set, outside the verdict.
 - **The stop rule is relative**: a policy may not have more `stopped` episodes than rule
   version 2 on the same set.
+
+### Rule version 2 again in Stage 2 (2026-11-29/30)
+
+Stage 2 ran rule version 2 once more on the 34 conditions (repetition 0, the current shared
+code with Stage 1b's fixes, the agreeing occupied flag, a bag recorder beside each episode):
+the outcome changed in **none** of the 34 conditions against Stage 0.5's three repetitions
+(17 handover, 8 set_down, 8 timeout, 1 `no_standoff`, as before). The table, with durations,
+time outside 70° and clearances against Stage 0.5's range, is the regression section of
+`~/.ros/handover_results/stage2/stage2_tables.md`; see
+[`sim_handover_policy.md`](sim_handover_policy.md#stage-2-a-gazebo-probe-and-held-out-reaction-delays).
+The bringups were flakier than in Stage 0.5 (23 to 25 retries per chunk of 34, mostly
+`controllers not ready` and `grasp_manager could not detach every object at startup`, spread
+over the domains), so a chunk took about 3 h.
 
 ## Known limitations
 
