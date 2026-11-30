@@ -724,6 +724,73 @@ is what puts the reach before the person's turn in conditions 32 and 33.
 Opinion (one sentence, not a result): option 2 addresses the cause the data shows and leaves the
 locked hard limits as they are, so it is the one to try first.
 
+## Stage 2b: an offer lock in the simulator
+
+2026-11-30. Stage 2 named one habit behind three symptoms of the learned policies: they
+answer OFFER before the person's hand is out. Stage 2b measures, in the kinematic simulator
+only, what the ten existing policies are worth when they may not offer before the hand is
+out. This section was written, and `~/.ros/handover_results/stage2b/prestated.md` with its
+checksums (`prestated.sha256`) was taken from it, **before the lock code existed and before
+any locked run**; the text above "Results" is not edited after the runs (a correction goes
+under "Results" as a dated note).
+
+### Pre-stated readings
+
+> **What Stage 2b is.** A diagnostic in the kinematic simulator of the ten existing policies (Stage 1 seeds 0 to 4, Stage 1b seeds 0 to 4): what happens to them when they may not offer before the person's hand is out. No training, no Gazebo, no change to the hard layer, the training environment or the configs. It prepares two decisions (which offer rule to use; which policy family to carry forward) and makes neither. Nothing in Stage 2b is a verdict, and no sentence of it says "meaningfully better" or "not meaningfully better".
+>
+> **The lock.** A switch on the valid actions at the pre-standoff, off by default. `off`: today's mask (WAIT before `hand_wait_long_sec`, 12.0 s; OFFER always; PLACE when a table standoff exists; RECHOOSE while re-choices are left). `hand`: OFFER is valid only when the measured hand is extended (the value the decisions are given, the one the policy observes) or the wait has reached 12.0 s; everything else as `off`. WAIT is valid before 12.0 s and OFFER from 12.0 s on, so some action is always valid. `hand_and_place`: as `hand`, and PLACE is valid only when a table standoff exists and the measured hand is extended or the wait has reached `hand_wait_sec`, 3.0 s (rule version 2's patience); it is reported apart, because a policy that may not offer early can set down early instead, which also takes the choice from the person's hand. The network, its observation and the standoff choice are not changed: the policy answers with its best valid action. Rule version 2, the reference, offers at once to an extended hand, sets down after 3.0 s without one where a table standoff exists, and else offers after 12.0 s.
+>
+> **Runs.** Each policy with `hand` and with `hand_and_place` on sets A, B, `B_fast`, `B_slow` and `B_slow_limit`: 100 runs. The labels put the variant before the seed (`stage1_lock_seed<k>`, `stage1b_lock_seed<k>`, `stage1_lockplace_seed<k>`, `stage1b_lockplace_seed<k>`), which gives four new families beside `stage1` and `stage1b`. They are compared with rows already on disk and not re-run: rule version 2 and the ten unlocked policies on the same sets (`stage1b/sim`, `stage2/sim`). A run is repeated only if it crashed or was started with a wrong option (its directory is then kept as `<dir>_invalid_<reason>`), never for its numbers; the simulator is deterministic.
+>
+> **Reference values on disk** (rule 2; Stage 1 seeds 0 to 4; Stage 1b seeds 0 to 4). Set A, `stopped`: 0; 0, 0, 0, 0, 0; 3, 3, 3, 0, 3 (condition 33). Set B, `stopped`: 1; none; none. Set B, episodes with `viol_stop_distance_sec` above 0: 1; 0, 1, 1, 1, 1; 5, 6, 6, 3, 8. `B_slow_limit`, timeouts among the 492 hand-extends feasible episodes: 1; none; 39, 68, 33, 51, 42. `B_slow_limit`, successes on the 544 feasible: 469; 471, 462, 459, 472, 467; 437, 406, 433, 424, 425. Paired `delivery_outside_70_sec` against rule 2 (mean over the seeds): Stage 1 -15.9 s on A and -6.5 s on B; Stage 1b -17.1 s on A and -9.1 s on B.
+>
+> **Reading (a): do the symptoms go?** Four counts, each per seed and for the family (the mean of its five seeds), without the lock (u), with it (l), and rule version 2's on the same set (r): `stopped` episodes on set A; `stopped` episodes on set B; episodes with `viol_stop_distance_sec` above 0 on set B; timeouts among the hand-extends feasible episodes of `B_slow_limit`. Each gets exactly one word. **Absent without the lock**: u ≤ r and l ≤ r. **Removed**: u > r and l ≤ r. **Reduced**: r < l < u. **Unchanged**: l = u > r. **Increased**: l > r and l > u. Beside the timeouts: the success rate on the feasible episodes of `B_slow_limit` minus rule 2's (469 of 544), with and without the lock, read against the 0.10 margin as "within" or "not within". On `B_fast` and `B_slow` the same counts are printed without a word, and Stage 2's reading of a held-out set (Stage 1b's three rules on the set alone: "robust" or "not robust: rule k") is printed for the four locked families beside the two unlocked ones.
+>
+> **Reading (b): how much of the gain stays?** On sets A and B, per family and variant: the paired difference of `delivery_outside_70_sec` against rule version 2 (policy minus rule, hand-extends feasible episodes both deliver), per seed and as mean [min, max], beside the same number without the lock; and the share kept, the locked mean divided by the unlocked mean, a number without a threshold. Stage 1b's three rules (at most -2.0 s; success on feasible at most 0.10 below; no more `stopped` than rule 2; each for the mean over the seeds and for all seeds but at most one) are applied to the locked family on each set and read as "would pass" (all three hold on A and on B) or "would not pass: rule k on set S". This is a diagnostic, not a verdict: the rules were locked for policies as trained. Then, with the lock against without it, per set, per seed and as mean [min, max]: success on feasible; the outcome mix (handover, set_down, timeout, no_standoff, stopped, and any other outcome that occurs); and over the delivered episodes `duration_sec`, `waiting_sec`, `person_reach_m`, the share of deliveries from outside ±70° (`offer_bearing_deg`), `min_clearance_m` (its mean and its minimum); and the mean `rechoices` over all episodes (a locked policy can re-choose where it would have offered).
+>
+> **Reading (c): how much do the policies lean on early offers?** Per family, variant and set: the share of episodes whose row differs between the unlocked and the locked run of the same seed. The rows are paired on the set, the episode id, the seed, the repetition and the occupied flag, and compared in every column except `policy` (the label). The share is given over all episodes, over the hand-extends episodes and over the others, with the share whose outcome differs. It is a lower bound of "the lock changed a decision": a row that stays equal was not changed by it.
+>
+> **What limits every reading.** Sets A and B are used for the fourth time (Stages 1, 1b and 2 used them before). The policies were not trained with the lock: a locked policy acts off its training distribution, and a policy retrained with the lock could do better or worse than what is measured here. The simulator's MPC is a duration and a park pose; Stage 2 measured up to 0.07 m of park error against Gazebo, so clearance numbers near the 0.15 m stop distance, and the stop counts that hang on them, are not reliable to the millimetre. The held-out bands were chosen after a probe of three unlocked deciders (Stage 2). Set A's stop count is one condition (33) repeated three times, and with the lock it stays a race of fractions of a second: the person's turn comes 1.0 s after the robot first stood still nearby and the hand's delay in conditions 32 and 33 is 0.5 to 1.0 s from about the same moment, so waiting for the hand does not guarantee that the turn is seen first; Stage 2 saw that order move by up to 0.6 s between Gazebo runs. Reading (a) is therefore carried by set B's violation count and by `B_slow_limit`; set A's word is reported and is one deterministic timing. The rows of conditions 32 and 33 are listed, locked beside unlocked, for every seed. Nothing here is a verdict, and nothing here has run in Gazebo.
+
+### Reference values on disk
+
+Verified from the files on 2026-11-30.
+
+| | rule 2 | Stage 1 seeds 0 to 4 | Stage 1b seeds 0 to 4 |
+|---|---|---|---|
+| set A: `stopped` (of 102) | 0 | 0, 0, 0, 0, 0 | 3, 3, 3, 0, 3 (condition 33, three repetitions) |
+| set B: `stopped` (of 1000) | 1 (episode 286) | 0, 0, 0, 0, 0 | 0, 0, 0, 0, 0 |
+| set B: episodes with `viol_stop_distance_sec` > 0 | 1 | 0, 1, 1, 1, 1 | 5, 6, 6, 3, 8 |
+| `B_slow_limit`: timeouts among the 492 hand-extends feasible episodes | 1 | 0, 0, 0, 0, 0 | 39, 68, 33, 51, 42 |
+| `B_slow_limit`: success on the 544 feasible | 469 | 471, 462, 459, 472, 467 | 437, 406, 433, 424, 425 |
+| set A: paired `delivery_outside_70_sec` against rule 2 (s) | | -15.9 [-15.4, -17, -12.9, -16.4, -17.8] | -17.1 [-21.6, -21.8, -15.6, -15, -11.8] |
+| set B: the same (s) | | -6.5 [-6.1, -7.05, -5.7, -6.66, -6.97] | -9.1 [-9.33, -9.38, -8.33, -9.24, -9.19] |
+| set A: success on feasible minus rule 2's | | +0.0077 [0.0385, 0.0385, -0.115, 0.0385, 0.0385] | 0 [0, 0, 0, 0, 0] |
+| set B: the same | | -0.0092 [0, -0.0165, -0.0221, 0.0018, -0.0092] | +0.0004 [0.0055, 0.0018, -0.0092, 0.0129, -0.0092] |
+
+Sources: `stage1b/stage1b_tables.md:265-266, 302-303` (the paired differences and the success differences), the row files for the counts.
+
+### Families and labels
+
+| Family in the tables | Label of seed k | Weights | `--offer-lock` | Directory |
+|---|---|---|---|---|
+| `stage1` (on disk) | `stage1_seed<k>` | `stage1/train/seed<k>` | off | `stage1b/sim/`, `stage2/sim/` |
+| `stage1b` (on disk) | `stage1b_seed<k>` | `stage1b/train/seed<k>` | off | `stage1b/sim/`, `stage2/sim/` |
+| `stage1_lock` | `stage1_lock_seed<k>` | `stage1/train/seed<k>` | hand | `stage2b/sim/<label>_<set>` |
+| `stage1b_lock` | `stage1b_lock_seed<k>` | `stage1b/train/seed<k>` | hand | `stage2b/sim/<label>_<set>` |
+| `stage1_lockplace` | `stage1_lockplace_seed<k>` | `stage1/train/seed<k>` | hand_and_place | `stage2b/sim/<label>_<set>` |
+| `stage1b_lockplace` | `stage1b_lockplace_seed<k>` | `stage1b/train/seed<k>` | hand_and_place | `stage2b/sim/<label>_<set>` |
+
+`family_of` gives exactly these six names; none collides. The unlocked partner of a locked decider is the label with the suffix removed (`stage1b_lock_seed1` → `stage1b_seed1`).
+
+### Results
+
+Written after the runs.
+
+### For the two decisions
+
+Written after the runs.
+
 ## Known limitations
 
 - **The simulator is an approximation fitted to one scene and two rule versions.** It passed
