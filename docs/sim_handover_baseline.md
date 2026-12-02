@@ -859,6 +859,48 @@ Every row, retries included (single bringup retries: the runner's summary).
 - aborted before TRANSIT: none
 - retries that then delivered: 20
 
+#### Bringup failures: Stage 0.5 against Stage 2 (logs read 2026-11-30)
+
+Read-only, from every `sim_*.log` of the six Stage 0.5 chunks (`stage0_5/v{1,2}_r{0,1,2}`) and
+the three Stage 2 chunks (`stage2/gazebo/{rule2,stage1_seed4,stage1b_seed1}`); domain 53 (index
+3, a known discovery loss) is left out of every rate. In the same units: failed bringup attempts
+per chunk 16, 24, 10, 16, 15, 17 (v1_r0 to v2_r2) against 23, 25, 15; bringups that failed
+twice 3, 7, 1, 2, 3, 4 against 8, 8, 5; extra rows 5, 6, 4, 3, 5, 7 against 12, 8, 10. Three
+signatures: *welded* (`may stay welded`) 43 and 32; *no robot* (the entity is created, but
+`gz_ros2_control` never gets `robot_description` and the spawner waits out 240 s) 44 and 31; *no
+description* (`create` never gets `robot_description`) 11 and 0, all in domain 53.
+
+**First attempts failed equally often** (70 of 225, 0.31, against 42 of 132, 0.32; z 0.1). **The
+retry right after a failed attempt did not** (14 of 70, 0.20, against 21 of 42, 0.50; z 3.3); that
+doubles the twice-failed bringups and the extra rows. Not the cause, on this evidence: the bag
+recorder (it starts only after a ready bringup, so a retry never follows one; all 128 Stage 2
+`bag_*.log` end with `Recording stopped`); a shared-memory transport error (the only
+`RTPS_TRANSPORT_SHM` lines are one port in one domain, in good and failed logs alike); the
+bringup's code (no commit between the stages touched `grasp_manager.py`, the launch files, the
+worlds or the description; the two uncommitted launch changes date from 2026-11-21, before both
+stages).
+
+The step between a failed bringup and its retry was not the same. The Stage 0.5 runner outputs
+(an earlier session's scratchpad, not under `stage0_5/`) show three regimes: v1_r0 and v2_r0 ran
+with no cleanup at all; v1_r1 to v2_r2 ran `ros2 daemon stop` only, because `fastdds shm clean`
+failed once per bringup (`Exec format error`: 57, 51, 47, 54 lines); `faults_late_run2` and Stage 2
+ran both. Retries failed 1 of 23, 13 of 47, 7 of 21 (`faults_late_run2`) and 21 of 42 under them.
+But in Stage 2 a third bringup in the same domain, after the same step, failed only 3 of 19
+(against the retry's 21 of 42, z −2.5), so the step alone does not predict a failed retry. These
+splits were found after trying several on the same logs and are confounded with the nights:
+**the cause is not established.**
+
+Options (none taken): leave it; a later Gazebo session that varies one thing per failed bringup
+(no shared-memory clean, another domain for the retry, a settle time; about 40 retries per arm);
+end a bringup at `grasp_manager`'s `not in world after 60 s` (never seen in a good bringup; about
+180 s saved per no-robot attempt); clean `/dev/shm` by hand (its one observed effect was ending
+domain 53's no-description failures; `fastdds shm clean` does not reach orphaned port files).
+
+*Corrections (2026-11-30).* Stage 2's "23 to 25 retries per chunk of 34" (below, and in its report)
+counts failed attempts and leaves out `stage1b_seed1`'s 15; Stage 0.5's "3 to 7" it was compared
+with counts extra rows. "Failed from the second baseline chunk to the last" (How the batch runs)
+means v1_r1 to v2_r2, the third to sixth chunks run; v1_r0 and v2_r0 had no cleanup step yet.
+
 #### Proposed (Stage 0.5)
 
 History: the proposals as the script printed them before Stage 1. The user locked the

@@ -218,6 +218,17 @@ python3 src/ranger_sim/tools/analyze_handover_results.py $S2/gazebo/rule2 ... $S
     --stage2 --out $S2/stage2_tables.md
 python3 src/ranger_sim/tools/handover_stage2_bags.py $S2/gazebo/*/ $S2/gazebo_turn/*/ \
     --out $S2/cause_c.md
+# Stage 2b (simulator): a policy with the offer lock (hand | hand_and_place; default off);
+# the label puts the variant before the seed, and run.json records the lock
+S2B=~/.ros/handover_results/stage2b; S1B=~/.ros/handover_results/stage1b
+python3 src/ranger_sim/tools/run_handover_sim_batch.py --set B --jobs 16 --offer-lock hand \
+    --label stage1b_lock_seed1 --decisions policy:$S1B/train/seed1/policy.npz \
+    --out $S2B/sim/stage1b_lock_seed1_B
+# Stage 2b report: rule 2 and the unlocked rows already on disk, then the locked rows
+python3 src/ranger_sim/tools/analyze_handover_results.py $S1B/sim/rule2_{A,B}/ \
+    $S1B/sim/stage1_seed?_{A,B}/ $S1B/sim/stage1b_seed?_{A,B}/ $S2/sim/rule2_B_*/ \
+    $S2/sim/stage1_seed?_B_*/ $S2/sim/stage1b_seed?_B_*/ $S2B/sim/*/ \
+    --stage2b --out $S2B/stage2b_tables.md
 ```
 
 ## Results
@@ -787,9 +798,188 @@ Sources: `stage1b/stage1b_tables.md:265-266, 302-303` (the paired differences an
 
 Written after the runs.
 
+2026-11-30. The 100 locked runs ran from 17:37 to 18:22 (45 min; 2674 s of run time, about 30 s
+per 1000-episode set and 3 to 5 s per set A); none was repeated. Each of the 100 directories has
+50-column rows and a `run.json` whose label, lock, set and weights hash match its name and the
+hashes of `prestated.sha256` (checked by script). Tables:
+`~/.ros/handover_results/stage2b/stage2b_tables.md` (127162 rows: 45122 reused, 82040 locked,
+none unpaired). Every number below is **in the kinematic simulator**; none is a Gazebo result,
+and nothing here is a verdict.
+
+*Note (2026-11-30; the change was made after the code review and before the runs, this note
+after them):* the lock opens at a wait
+that reached 12.0 s (and, for `hand_and_place`, PLACE at 3.0 s) within 1e-9 s, the decision
+clock's own tolerance. `waited_sec` is a difference of tick times and can read
+11.999999999999998 s at the clock's 12.0 s decision; compared exactly, the policy's WAIT would
+have been repeated there for another 0.5 s. `off` is unchanged (the nine reference checks
+reproduce byte for byte after the change).
+
+**Reading (a): do the symptoms go?** Per seed 0 to 4, without → with the lock; rule version 2's
+count in brackets; the word is the family's (its mean over the seeds).
+
+| count (rule 2) | Stage 1, `hand` and `hand_and_place` | Stage 1b, `hand` and `hand_and_place` |
+|---|---|---|
+| set A, `stopped` (0) | 0 → 0 every seed: absent without the lock | 3→0, 3→3, 3→0, 0→0, 3→0; 2.4 → 0.6: **reduced** (seed 1 unchanged) |
+| set B, `stopped` (1) | 0 → 0: absent without the lock | 0 → 0: absent without the lock |
+| set B, episodes with `viol_stop_distance_sec` > 0 (1) | 0→0, 1→0, 1→0, 1→0, 1→0; 0.8 → 0: absent without the lock | 5→0, 6→2, 6→1, 3→0, 8→1; 5.6 → 0.8: **removed** (seed 1 reduced) |
+| `B_slow_limit`, timeouts among the 492 hand-extends feasible (1) | 0 → 0: absent without the lock | 39, 68, 33, 51, 42 → 0 each; 46.6 → 0: **removed** |
+
+The two variants give the same counts in every cell: the OFFER lock does all of this; holding
+PLACE changes none of it. `B_slow_limit`, success on feasible minus rule version 2's (469 of
+544): Stage 1 −0.00515 [−0.0184, 0.00551] without the lock, −0.0121 [−0.0423, 0.00919] with
+`hand`, −0.011 [−0.0239, 0.00368] with `hand_and_place`; Stage 1b −0.0809 [−0.116, −0.0588]
+without, +0.00257 [−0.00735, 0.0147] with `hand`, −0.00735 [−0.0221, 0.00368] with
+`hand_and_place`: all within the 0.10 margin as family means (without the lock Stage 1b's seed 1,
+−0.116, is not). `B_fast` and `B_slow` (counts only): no policy run has a `stopped` episode, with
+or without the lock (rule version 2: 2 and 0); violation episodes Stage 1b 6 → 2.6 on `B_fast`
+(rule version 2: 5) and 5.2 → 0.2 on `B_slow` (0), Stage 1 1 → 1 and 0.8 → 0. Stage 2's
+held-out reading: all six families, the two unlocked and the four locked, **robust** on `B_fast`,
+`B_slow` and `B_slow_limit`.
+
+Set A's word comes from condition 33 (repetition 0; one deterministic timing): Stage 1b seeds 0
+and 2 end `no_standoff` with both variants, as rule version 2 does; seed 4 hands over with `hand`
+(offer from −136°, min clearance 0.1542 m, 4 mm above the stop distance and inside the park
+error) and ends `no_standoff` with `hand_and_place`; seed 1 still ends `stopped` in "back to the
+pre-standoff" at 0.1489 m, as without the lock, now after two re-choices; seed 3 ends
+`no_standoff` in all three. Whether seed 1's turn came before or after its decision was not traced.
+
+**Reading (b): how much of the gain stays?** Paired `delivery_outside_70_sec` against rule
+version 2, mean [min, max] (seeds 0 to 4). Without the lock (`stage1b_tables.md`): Stage 1 −15.9
+on A (−15.4, −17, −12.9, −16.4, −17.8) and −6.5 on B (−6.1, −7.05, −5.7, −6.66, −6.97); Stage 1b
+−17.1 on A (−21.6, −21.8, −15.6, −15, −11.8) and −9.1 on B (−9.33, −9.38, −8.33, −9.24, −9.19).
+
+| family, lock | set A with the lock (s) | kept | set B with the lock (s) | kept | Stage 1b's rules |
+|---|---|---|---|---|---|
+| Stage 1, `hand` | −9.64 [−17.4, +12.3] (−15, **+12.3**, −12.5, −15.6, −17.4) | 0.606 | −5.27 [−6.2, −3.73] (−5.16, −3.73, −5.32, −5.95, −6.2) | 0.811 | would pass |
+| Stage 1, `hand_and_place` | −14.4 [−17.4, −11.6] (−15, −11.6, −12.5, −15.6, −17.4) | 0.906 | −6.02 [−6.5, −5.4] (−5.61, −6.31, −5.4, −6.26, −6.5) | 0.926 | would pass |
+| Stage 1b, `hand` | −11.9 [−21.3, +2.93] (−10.7, −21.3, −15.6, −15, **+2.93**) | 0.696 | −7.86 [−8.8, −5.61] (−8.66, −8.48, −7.74, −8.8, −5.61) | 0.864 | would not pass: rule 3 on A |
+| Stage 1b, `hand_and_place` | −15.9 [−21.3, −10.2] (−17.7, −21.3, −15.6, −15, −10.2) | 0.93 | −8.7 [−9.23, −7.93] (−8.95, −9.23, −8.44, −8.93, −7.93) | 0.956 | would not pass: rule 3 on A |
+
+Under `hand`, one seed per family is worse than rule version 2 on set A, which "would pass" does
+not show (rules 1 and 2 let one seed fail): Stage 1 seed 1 (+12.3 s; it sets down 27 of its 54
+hand-extends episodes there, mean duration 98.5 → 131 s) and Stage 1b seed 4 (+2.93 s). Under
+`hand_and_place` no seed is worse than rule version 2 on A or B. Stage 1b's rule 3 on A fails with
+either lock through seed 1's three stops alone (0.6 against 0). A diagnostic, not a verdict: the
+rules were locked for policies as trained.
+
+**Locked against unlocked** (family means, `hand` / `hand_and_place`; every seed is in
+`stage2b_tables.md`):
+- Success on feasible: within 0.01 of the unlocked value on A and B for both families; on
+  `B_slow_limit` Stage 1b 0.781 → 0.865 / 0.855, Stage 1 0.857 → 0.850 / 0.851.
+- Set B outcomes: set-downs Stage 1 56.4 → 73.4 / 45.8, Stage 1b 74.4 → 91.2 / 61.6;
+  `no_standoff` Stage 1 130 → 147 / 136, Stage 1b 120 → 131 / 129; handovers Stage 1 434 →
+  422 / 433, Stage 1b 431 → 422 / 429.
+- Delivered episodes: `duration_sec` on B Stage 1 82.3 → 86.6 / 82.7 s, Stage 1b 86.1 → 90.3 /
+  87.2 s, on A 95.2 → 102 / 98.3 s and 106 → 111 / 109 s; `waiting_sec` (the WAIT phase after
+  the offer; the wait at the pre-standoff is in the duration) on B 2.86 → 2.74 / 2.92 s and
+  2.68 → 2.58 / 2.75 s; `person_reach_m` within 0.02 m; offer share outside ±70° within 0.016 on
+  A and B (Stage 1b on `B_slow_limit` 0.33 → 0.39 / 0.367); each seed's smallest delivered
+  `min_clearance_m` on B, mean [min, max]: Stage 1 0.151 [0.149, 0.162] → 0.169 [0.169, 0.169] m,
+  Stage 1b 0.145 [0.144, 0.146] → 0.150 [0.147, 0.153] m (both variants).
+- Re-choices, mean per episode on B: Stage 1 0.407 → 0.739 / 0.824, Stage 1b 0.369 → 0.744 /
+  0.827 (about double with either lock).
+
+*Added after the tables (2026-11-30, post hoc, not pre-stated):* "success on feasible" counts a
+set-down as a delivery and leaves out the episodes judged infeasible, so it does not show where
+the changed episodes went. A cross-tab of the unlocked against the locked outcome, by episode
+group, summed over the seeds (`stage2b/crosstab.py`, `crosstab2.py` and their `.txt`;
+`hand` / `hand_and_place`):
+- Hand-extends feasible episodes: Stage 1b on `B_slow_limit` timeout → handover 219 with either
+  lock, and handover → set_down 49 / 36, handover → no_standoff 46 / 41; set B, Stage 1 handover →
+  set_down 30 / 3, → no_standoff 26 / 15, set_down → handover 0 / 12; Stage 1b handover → set_down
+  26 / 4, → no_standoff 22 / 13, set_down → handover 0 / 7; set A, Stage 1 `hand` handover →
+  set_down 27, all seed 1; Stage 1b `hand` handover → set_down 18, stopped → no_standoff 6,
+  stopped → handover 3.
+- No-hand episodes, set B (the same rows on the held-out sets): with `hand`, timeouts become
+  set-downs and `no_standoff` (Stage 1: timeout → set_down 55, → no_standoff 57; Stage 1b: 58 and
+  37). With `hand_and_place`, set-downs also become timeouts (Stage 1: set_down → timeout 71,
+  → no_standoff 30, against timeout → set_down 41; Stage 1b: set_down → timeout 103, → no_standoff
+  10, against timeout → set_down 49). Why the held set-down is not made after 3.0 s was not traced.
+- Deliveries (handover or set_down) per seed, all episodes: set B Stage 1 490 → 495.8 / 478.8,
+  Stage 1b 505.8 → 512.8 / 491; `B_slow_limit` Stage 1 489.2 → 489.4 / 471.8, Stage 1b 458.2 →
+  506.6 / 483.2; set A unchanged within 0.6.
+
+**Reading (c): how much do the policies lean on early offers?** The share of paired rows that
+differ in any column but `policy`, mean over the seeds [min, max] for all episodes, then the
+hand-extends episodes, then the share whose outcome differs (all episodes):
+
+| family, lock | set A | set B | `B_slow_limit` |
+|---|---|---|---|
+| Stage 1, `hand` | 0.506 [0.147, 0.676]; 0.622; 0.053 | 0.562 [0.341, 0.695]; 0.613; 0.034 | 0.57 [0.342, 0.706]; 0.629; 0.042 |
+| Stage 1, `hand_and_place` | 0.718 [0.382, 0.824]; 0.622; 0.0078 | 0.633 [0.424, 0.774]; 0.619; 0.057 | 0.641 [0.426, 0.785]; 0.636; 0.068 |
+| Stage 1b, `hand` | 0.376 [0.0588, 0.559]; 0.511; 0.053 | 0.508 [0.294, 0.607]; 0.56; 0.029 | 0.515 [0.302, 0.614]; 0.574; 0.085 |
+| Stage 1b, `hand_and_place` | 0.612 [0.294, 0.794]; 0.511; 0.026 | 0.581 [0.363, 0.679]; 0.563; 0.049 | 0.589 [0.372, 0.698]; 0.578; 0.107 |
+
+The lock changes about half of each policy's rows, a lower bound of the decisions it changed;
+the two families lean on early offers about equally (set B, hand-extends episodes: 0.61 against
+0.56 with `hand`); outcomes change in 0.8 % to 11 % of episodes. In the no-hand episodes
+`hand_and_place` also holds the set-down for 3.0 s, so its differences there are not only offers
+(set B, no hand: 0.65 and 0.60 against 0.51 and 0.46 with `hand`). The no-hand rows are the same
+on B and the three held-out sets (the delay window acts on the hand only). Recounted by hand for
+Stage 1b seed 1 on set B: 518 of 1000 rows differ, 20 in outcome, as the table says.
+
 ### For the two decisions
 
 Written after the runs.
+
+A data summary for two decisions the user makes; nothing here is chosen or implemented. Every
+number is in the kinematic simulator unless it says Gazebo.
+
+**The offer rule.**
+
+1. *`off` (today).* For: the largest delivery gain against rule version 2 (A −15.9 / −17.1 s,
+   B −6.5 / −9.1 s for Stage 1 / Stage 1b); the policies as trained, on their own distribution;
+   the fewest re-choices. Against: Stage 1b's symptoms stay (set A `stopped` 2.4, set B violation
+   episodes 5.6 against rule version 2's 1, `B_slow_limit` timeouts 46.6 against 1 and success
+   −0.081 with seed 1 below the margin); about half of every policy's rows depend on offering
+   before the hand is out (reading (c)).
+2. *`hand`.* For: removes Stage 1b's `B_slow_limit` timeouts (46.6 → 0; 219 of the 233 become
+   handovers) and its set B violation episodes (5.6 → 0.8), reduces its set A stops (2.4 → 0.6);
+   every Stage 1 count stays at or below rule version 2's; more deliveries per seed (set B +5.8
+   and +7.0, Stage 1b on `B_slow_limit` +48.4: no-hand timeouts become set-downs); all held-out
+   readings robust. Against: keeps the least of the gain (0.61 / 0.81 for Stage 1, 0.70 / 0.86 for
+   Stage 1b on A / B), with one seed per family worse than rule version 2 on set A (+12.3 s,
+   +2.93 s; Stage 1 seed 1 sets down half its set A handovers); 5 to 6 hand-extends handovers per
+   seed on set B become set-downs and 4 to 5 become `no_standoff`; re-choices about double;
+   delivered durations +4 to +7 s; Stage 1b would still not pass rule 3 on A (seed 1); the
+   policies never trained with it.
+3. *`hand_and_place`.* For: the same symptom counts as `hand` in every cell, more of the gain
+   kept (0.91 / 0.93 for Stage 1, 0.93 / 0.96 for Stage 1b), no seed worse than rule version 2 on
+   A or B, delivered durations +0.4 to +3.1 s, Stage 1b on `B_slow_limit` still +25 deliveries per
+   seed. Against: fewer deliveries on set B (−11.2 and −14.8 per seed of 1000: in no-hand
+   episodes the held set-down often ends as a timeout); re-choices about double (slightly more
+   than with `hand`); `no_standoff` up (+6 and +9 on B); on `B_slow_limit` still 77 Stage 1b
+   handovers turned into set-downs or `no_standoff`; Stage 1b would not pass rule 3 on A (seed 1);
+   the policies never trained with it.
+
+**The family to carry forward.**
+
+1. *Stage 1.* For: Stage 1b's three rules hold against rule version 2 on A and B as trained
+   (Stage 1b's tables); Stage 2's Gazebo probe (seed 4, one repetition) gave the same three
+   readings as the simulator; robust on all three held-out sets; no symptom count above rule
+   version 2's with or without the lock (every cell of reading (a) reads "absent without the
+   lock"), so on these readings the lock is cost only for it (0.61 to 0.93 of the gain kept).
+   Against: the smaller gain (−15.9 / −6.5 s against −17.1 / −9.1 s); trained on Stage 1's
+   primary measure (`time_outside_70_sec`, which could be gamed); it leans on early offers as much
+   as Stage 1b (reading (c)); under `hand` its seed 1 sets down half of its set A handovers.
+2. *Stage 1b.* For: the larger gain, trained on the delivery measure; with `hand_and_place` it
+   keeps 0.93 / 0.96 of it while its `B_slow_limit` timeouts (46.6 → 0) and set B violation
+   episodes (5.6 → 0.8) go; in Gazebo (seed 1, one repetition) its condition 33 was a handover.
+   Against: as trained it fails rule 3 on A (Stage 1b's tables), with 46.6 timeouts on
+   `B_slow_limit` and 5.6 violation episodes on set B; with either lock its seed 1 still stops
+   in condition 33, so rule 3 on A still fails; in Gazebo its reach in condition 33 stood only 7
+   to 11 mm above the stop distance.
+
+**What the data cannot say.** No policy was retrained with the lock: one trained with it could
+keep more or less of the gain. Nothing ran in Gazebo with the lock. Sets A and B were used for the
+fourth time. The stops, the violation episodes and the 0.1542 m handover hang on millimetres the
+simulator does not model (park error up to 0.07 m against Gazebo in Stage 2). Set A's stop count
+is one condition at one timing. The cross-tab was not pre-stated.
+
+Opinion (one sentence, not a result): both variants remove the same symptoms but each pays in a
+different place (`hand` in the delivery gain and one seed per family, `hand_and_place` in no-hand
+set-downs), which looks like policies answering off their training distribution, so the lock is
+better judged on a policy retrained with it than on these numbers.
 
 ## Known limitations
 
@@ -821,6 +1011,11 @@ Written after the runs.
   12), with a margin of 7 to 11 mm that is smaller than the simulator's park error; the
   held-out delays are simulator-only, and their bands were chosen after a probe of three
   deciders.
+- **Stage 2b is a diagnostic in the kinematic simulator only**: the ten policies were played
+  with an offer lock they were never trained with (off their training distribution), nothing
+  ran in Gazebo with the lock, sets A and B were used for the fourth time, and "would pass /
+  would not pass" applies Stage 1b's rules to policies they were not locked for. A policy
+  retrained with the lock could do better or worse than what was measured.
 - **The 0.5 s hold of the free-standoff re-choice** (`NON_FREE_HOLD_SEC`) leaves 3 of 855
   no-turn episodes of set B re-choosing on noise (rule version 2) and delays a real re-choice
   by 0.5 s.
@@ -851,12 +1046,14 @@ Written after the runs.
 | `src/ranger_sim/config/handover_sim.yaml` | the timing, the distribution, the reward, the seeds |
 | `src/ranger_sim/config/handover_train_requirements.txt` | the pinned training libraries |
 | `src/ranger_sim/tools/fit_handover_sim.py`, `handover_survey.py` | fit, gate, fixture; the scan survey's replay and `check-survey` (Stage 1b) |
-| `src/ranger_sim/tools/run_handover_sim_batch.py` | the simulator's batches (sets baseline, A, A_stress, B; rules and policies; `--label`) |
+| `src/ranger_sim/tools/run_handover_sim_batch.py` | the simulator's batches (sets baseline, A, A_stress, B, B_fast, B_slow, B_slow_limit; rules and policies; `--label`; `--offer-lock` and `run.json`, Stage 2b) |
 | `src/ranger_sim/tools/setup_handover_venv.sh`, `train_handover_policy.py`, `export_handover_policy.py` | the environment, the training, the export |
 | `src/ranger_sim/tools/handover_stage1_tables.py` | `analyze_handover_results.py --stage1` and `--stage1b`: the tables and verdicts (`Stage1(..., backend=)`) |
 | `src/ranger_sim/tools/handover_stage2_tables.py` | `analyze_handover_results.py --stage2`: Q1 to Q4, the rule version 2 regression note, the held-out readings (Stage 2) |
 | `src/ranger_sim/tools/handover_stage2_bags.py` | the cause C trace from the Gazebo bags (Stage 2) |
 | `src/ranger_sim/test/data/handover_stage0_5_final_rows.csv` | the gate's committed Gazebo rows |
 | `src/ranger_sim/test/data/handover_stage0_5_survey_delivery.csv` | the scan survey's four replayed episodes (Stage 1b) |
+| `src/ranger_sim/tools/handover_stage2b_tables.py` | `analyze_handover_results.py --stage2b`: readings (a), (b), (c) of the offer lock, conditions 32 and 33, Stage 2's held-out section (Stage 2b) |
 | `src/ranger_sim/test/test_handover_stage2_tables.py`, `test_handover_stage2_bags.py` | Stage 2's tests |
+| `src/ranger_sim/test/test_handover_stage2b_tables.py` | Stage 2b's tests (the lock's own tests are in `test_handover_policy.py` and `test_run_handover_sim_batch.py`) |
 | `src/ranger_sim/test/test_handover_episode*.py`, `test_fit_handover_sim.py`, `test_run_handover_sim_batch.py`, `test_handover_rules_v3.py`, `test_handover_policy.py`, `test_handover_env.py`, `test_train_handover_policy.py` | tests (the last two need the training environment) |
