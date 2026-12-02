@@ -33,6 +33,8 @@ Stage 0.5 proposals they came from are history in the doc) and their Stage
 1b changes of 2026-11-28 (LOCKED_1B: the primary measure becomes
 delivery_outside_70_sec, the old primary stays second; --stage1b). --stage2:
 Stage 2's report of Gazebo and simulator rows (tools/handover_stage2_tables.py).
+--stage2b: Stage 2b's report of the offer lock, simulator rows only
+(tools/handover_stage2b_tables.py).
 Reads files only. Simulation results only.
 """
 
@@ -669,6 +671,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     protocols.add_argument("--stage2", action="store_true",
                            help="Stage 2's report: Gazebo rows against the simulator's, the "
                                 "held-out sets (tools/handover_stage2_tables.py)")
+    protocols.add_argument("--stage2b", action="store_true",
+                           help="Stage 2b's report: locked policies against unlocked ones "
+                                "and rule version 2 (tools/handover_stage2b_tables.py)")
     args = parser.parse_args(argv)
     rows = load_rows([p.expanduser() for p in args.paths])
     if not rows:
@@ -684,6 +689,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     elif args.stage2:
         stage2 = _load("handover_stage2_tables", PKG / "tools" / "handover_stage2_tables.py")
         text = stage2.render(rows, SimpleNamespace(**globals()), core.default_config())
+    elif args.stage2b:
+        stage2b = _load("handover_stage2b_tables", PKG / "tools" / "handover_stage2b_tables.py")
+        text = stage2b.render(rows, SimpleNamespace(**globals()), core.default_config())
     else:
         text = render(rows, core.default_config())
     out.write_text(text)

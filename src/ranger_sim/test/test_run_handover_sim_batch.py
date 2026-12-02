@@ -6,9 +6,12 @@ plays them in handover_episode.py and writes the recorder's rows.
 """
 
 import csv
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 PKG = Path(__file__).resolve().parents[1]
@@ -24,6 +27,10 @@ def _load(name, path):
 simbatch = _load("run_handover_sim_batch", PKG / "tools" / "run_handover_sim_batch.py")
 batch, sim = simbatch.batch, simbatch.sim
 CFG = sim.core.default_config()
+PLACE_CONDITION = 2  # set A: facing 0, left hand, no hand, a table standoff (set_down)
+# Set A: facing 60, left hand, extends, delay [0.5, 1.0] s; with the OFFER bias weights the
+# hand is not yet out at the first waiting decision (in condition 4 it already is).
+OFFER_CONDITION = 16
 
 
 def _rows(path):
@@ -165,6 +172,140 @@ def test_a_policy_plays_and_names_its_rows(tmp_path):
     assert {r["policy"] for r in rows} == {"random"} and {r["backend"] for r in rows} == {
         "kinematic"}
     assert {(r["hand_extends"], r["occupied"]) for r in rows} == {("1", "0")}
+
+
+# ---- Stage 2b: the offer lock ------------------------------------------------------------
+
+
+def _weights_file(tmp_path, name="seed0/policy.npz", preferred=None):
+    """Save synthetic weights (random, or biased to `preferred`): never a trained policy."""
+    weights = simbatch.policy.random_weights(0)
+    if preferred is not None:
+        weights["action_w"] = np.zeros_like(weights["action_w"])
+        weights["action_b"] = np.zeros_like(weights["action_b"])
+        weights["action_b"][preferred] = 10.0
+    path = tmp_path / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    simbatch.policy.save_weights(path, weights, {})
+    return path
+
+
+def _run(tmp_path, out, weights, *options):
+    simbatch.main(["--set", "A", "--decisions", f"policy:{weights}", *options,
+                   "--out", str(tmp_path / out)])
+    return _rows(tmp_path / out)
+
+
+def _run_json(path):
+    return json.loads((path / "run.json").read_text())
+
+
+def test_a_lock_on_a_rule_is_refused():
+    with pytest.raises(ValueError, match="rule2"):
+        simbatch.check_lock("rule2", None, "hand")
+    with pytest.raises(ValueError, match="rule2"):
+        simbatch.decisions_factory("rule2", "hand")
+
+
+@pytest.mark.parametrize("label", [None, "stage1b_seed1", "stage1b_seed1_lock", "stage1b_lock"])
+def test_a_locked_run_needs_a_label_with_the_variant_before_the_seed(label):
+    with pytest.raises(ValueError, match="stage1b_lock_seed1"):
+        simbatch.check_lock("policy:x.npz", label, "hand")
+
+
+@pytest.mark.parametrize("label, lock", [("x_lockplace_seed0", "hand"),
+                                         ("x_lock_seed0", "hand_and_place"),
+                                         ("x_lock_seed0", "off"),
+                                         ("x_lockplace_seed0", "off"),
+                                         ("_lock_seed0", "hand"),  # no family before it
+                                         ("stage1b_seed1_lock", "off")])  # after the seed
+def test_a_variant_suffix_must_match_the_lock(label, lock):
+    with pytest.raises(ValueError, match="lock"):
+        simbatch.check_lock("policy:x.npz", label, lock)
+
+
+def test_a_derived_lock_name_without_the_lock_is_refused():
+    with pytest.raises(ValueError, match="lock"):
+        simbatch.check_lock("policy:/w/stage1b_lock_seed1.npz", None, "off")
+
+
+@pytest.mark.parametrize("decider, label, lock", [
+    ("policy:x.npz", "stage1b_seed0", "off"), ("policy:x.npz", None, "off"),
+    ("rule2", None, "off"), ("policy:x.npz", "stage1b_lock_seed0", "hand"),
+    ("policy:x.npz", "stage1b_lockplace_seed0", "hand_and_place")])
+def test_matching_labels_and_locks_pass(decider, label, lock):
+    simbatch.check_lock(decider, label, lock)
+
+
+def test_a_locked_run_writes_its_label_and_run_json(tmp_path):
+    weights = _weights_file(tmp_path)
+
+    rows = _run(tmp_path, "out", weights, "--only", "4", "--offer-lock", "hand",
+                "--label", "random_lock_seed0")
+
+    assert len(rows) == 3 and {r["policy"] for r in rows} == {"random_lock_seed0"}
+    assert tuple(rows[0]) == simbatch.metrics_model.COLUMNS and len(rows[0]) == 50
+    assert _run_json(tmp_path / "out") == {
+        "set": "A", "decisions": f"policy:{weights}", "label": "random_lock_seed0",
+        "offer_lock": "hand", "episodes": 3,
+        "weights_sha256": hashlib.sha256(weights.read_bytes()).hexdigest()}
+
+
+def test_the_default_run_is_unlocked_and_writes_run_json(tmp_path):
+    weights = _weights_file(tmp_path)
+
+    default = _run(tmp_path, "default", weights, "--only", "4", "28", "--label", "r_seed0")
+    off = _run(tmp_path, "off", weights, "--only", "4", "28", "--label", "r_seed0",
+               "--offer-lock", "off")
+
+    assert default == off
+    assert _run_json(tmp_path / "default")["offer_lock"] == "off"
+    simbatch.main(["--set", "A", "--decisions", "rule2", "--only", "4",
+                   "--out", str(tmp_path / "rule")])
+    assert "weights_sha256" not in _run_json(tmp_path / "rule")
+
+
+def test_a_refused_lock_writes_nothing(tmp_path):
+    with pytest.raises(ValueError, match="rule2"):
+        simbatch.main(["--set", "A", "--decisions", "rule2", "--offer-lock", "hand",
+                       "--out", str(tmp_path / "out")])
+    assert not (tmp_path / "out" / "episodes.csv").exists()
+    assert not (tmp_path / "out" / "run.json").exists()
+
+
+def test_the_lock_reaches_the_forked_workers(tmp_path):
+    weights = _weights_file(tmp_path, preferred=simbatch.policy.OFFER_ACTION)
+    only = ("--only", str(OFFER_CONDITION))
+    locked = (*only, "--offer-lock", "hand", "--label", "offer_lock_seed0")
+
+    one = _run(tmp_path, "one", weights, *locked, "--jobs", "1")
+    two = _run(tmp_path, "two", weights, *locked, "--jobs", "2")
+    free = _run(tmp_path, "free", weights, *only, "--label", "offer_seed0", "--jobs", "2")
+
+    assert one == two
+    for unlocked, row in zip(free, two):
+        assert {k: v for k, v in unlocked.items() if k != "policy"} != {
+            k: v for k, v in row.items() if k != "policy"}
+        assert float(row["duration_sec"]) >= float(unlocked["duration_sec"])
+
+
+def test_only_the_place_lock_holds_an_early_set_down(tmp_path):
+    weights = _weights_file(tmp_path, preferred=simbatch.policy.PLACE_ACTION)
+    only = ("--only", str(PLACE_CONDITION))
+
+    free = _run(tmp_path, "free", weights, *only, "--label", "place_seed0")
+    hand = _run(tmp_path, "hand", weights, *only, "--offer-lock", "hand",
+                "--label", "place_lock_seed0")
+    both = _run(tmp_path, "both", weights, *only, "--offer-lock", "hand_and_place",
+                "--label", "place_lockplace_seed0")
+
+    assert {r["outcome"] for r in free} == {"set_down"}
+    unlabelled = [[{k: v for k, v in r.items() if k != "policy"} for r in rows]
+                  for rows in (free, hand, both)]
+    assert unlabelled[0] == unlabelled[1]  # the hand lock leaves PLACE as it is
+    for row_hand, row_both in zip(hand, both):
+        assert row_hand["hand_extends"] == "0" and row_both["outcome"] == "set_down"
+        assert float(row_both["duration_sec"]) > float(row_hand["duration_sec"])
 
 
 def test_a_bad_weights_file_fails_before_any_episode(tmp_path):

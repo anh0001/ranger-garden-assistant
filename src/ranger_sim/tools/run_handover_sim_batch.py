@@ -25,10 +25,14 @@ Deciders (--decisions): rule1 (handover_core.RuleDecisions), rule2
   --label, else the file's stem, or its directory's name for policy.npz; rule_version 2).
   Give every policy a --label (stage1_seed0, stage1b_seed0): Stage 1's and Stage 1b's
   weights both live in seed<k>/ directories.
+  --offer-lock hand | hand_and_place (Stage 2b; a policy only, default off): the policy's
+  waiting mask (handover_policy.wait_mask). A locked run needs a --label with the variant
+  before the seed (stage1b_lock_seed1, stage1b_lockplace_seed1); an unlocked one may not.
 
 Each episode is scripts/handover_episode.py's run_episode with the decider,
 the row goes to <out>/episodes.csv in the recorder's columns (an existing
-results file is refused: one directory per run). --jobs N plays the episodes
+results file is refused: one directory per run), and <out>/run.json records the
+set, the decider, the label, the lock and the weights' sha256. --jobs N plays the episodes
 in N forked processes; the rows are written in the set's order whatever N.
 Reads and writes files only: it opens no ROS topic and commands nothing.
 Simulation results only.
@@ -38,7 +42,9 @@ import argparse
 from collections import Counter
 import dataclasses
 import functools
+import hashlib
 import importlib.util
+import json
 import math
 import multiprocessing
 from pathlib import Path
@@ -48,6 +54,7 @@ from typing import Callable, Optional
 
 PKG = Path(__file__).resolve().parents[1]
 RESULTS_NAME = "episodes.csv"
+RUN_NAME = "run.json"
 RESULT_WAIT_SEC = 600.0  # one episode never takes this long; a dead worker does
 
 
@@ -76,24 +83,67 @@ SET_A, SET_A_STRESS, SET_A_REPETITIONS = "A", "A_stress", (0, 1, 2)
 HELD_OUT_DELAYS = {"B_fast": (0.0, 0.4), "B_slow": (4.5, 6.5), "B_slow_limit": (6.0, 8.0)}
 SETS = ("baseline", SET_A, SET_A_STRESS, "B", *HELD_OUT_DELAYS)
 POLICY_RULE_VERSION = 2  # a policy keeps version 2's speed scale and route
+# Stage 2b: a locked policy's family carries its variant before "_seed" (family_of cuts there).
+LOCK_FAMILY_SUFFIX = {policy.OFFER_LOCK_HAND: "_lock",
+                      policy.OFFER_LOCK_HAND_AND_PLACE: "_lockplace"}
+SEED_MARK = "_seed"
 
 
-def decisions_factory(name: str) -> Callable:
+def decisions_factory(name: str, offer_lock: str = policy.OFFER_LOCK_OFF) -> Callable:
     """
     Return the factory (cfg -> Decisions) of a decider name; ValueError for an unknown one.
 
-    rule1 to rule4, or policy:<policy.npz> (handover_policy.PolicyDecisions;
-    the file is read once, a bad one fails here).
+    rule1 to rule4, or policy:<policy.npz> (handover_policy.PolicyDecisions with
+    `offer_lock`; the file is read once, a bad one fails here). A lock on a rule
+    is a ValueError.
     """
+    core.check_choice("offer_lock", offer_lock, policy.OFFER_LOCKS)
     factories = {"rule1": core.RuleDecisions, "rule2": rules_v2.RuleDecisionsV2,
                  "rule3": rules_v3.RuleDecisionsV3, "rule4": rules_v3.RuleDecisionsV4}
     if name.startswith(POLICY_PREFIX):
         weights = policy.load_weights(name[len(POLICY_PREFIX):])
-        return lambda cfg: policy.PolicyDecisions(cfg, weights)
+        return lambda cfg: policy.PolicyDecisions(cfg, weights, offer_lock=offer_lock)
+    if offer_lock != policy.OFFER_LOCK_OFF:
+        raise ValueError(f"--offer-lock is a policy's switch, not {name}'s")
     if name not in factories:
         raise ValueError(f"unknown decider '{name}': one of {sorted(factories)} or "
                          f"{POLICY_PREFIX}<policy.npz>")
     return factories[name]
+
+
+def _family_part(label: str) -> Optional[str]:
+    """Return the text before "_seed" (handover_stage1_tables.family_of), or None."""
+    index = label.find(SEED_MARK)
+    return label[:index] if index > 0 else None
+
+
+def check_lock(decider: str, label: Optional[str], offer_lock: str) -> None:
+    """
+    Refuse a lock that the rows' label would not carry into its own family (ValueError).
+
+    A lock needs a policy decider and a --label <family><suffix>_seed<k> with the
+    variant's suffix (_lock, _lockplace); without a lock, the row label (given or
+    derived) may not carry either suffix before "_seed".
+    """
+    core.check_choice("offer_lock", offer_lock, policy.OFFER_LOCKS)
+    name = label if label is not None else policy_name(decider)
+    seed_at = name.find(SEED_MARK)
+    if seed_at > 0 and "_lock" in name[seed_at:]:
+        raise ValueError(f"the label '{name}' puts the lock after '_seed': its rows would "
+                         f"join the unlocked family (write stage1b_lock_seed1)")
+    if offer_lock == policy.OFFER_LOCK_OFF:
+        family = _family_part(row_label(decider, label))
+        if family and family.endswith(tuple(LOCK_FAMILY_SUFFIX.values())):
+            raise ValueError(f"the label '{label or policy_name(decider)}' names a locked "
+                             f"family, but --offer-lock is off")
+        return
+    if not decider.startswith(POLICY_PREFIX):
+        raise ValueError(f"--offer-lock is a policy's switch, not {decider}'s")
+    suffix = LOCK_FAMILY_SUFFIX[offer_lock]
+    family = _family_part(label or "")
+    if family is None or len(family) <= len(suffix) or not family.endswith(suffix):
+        raise ValueError(f"--offer-lock {offer_lock} needs a --label <family>{suffix}_seed<k> "
+                         f"(for example stage1b{suffix}_seed1), got {label!r}")
 
 
 def policy_name(decider: str) -> str:
@@ -217,15 +267,17 @@ def play(spec, decider: str, timing=None, factory: Optional[Callable] = None) ->
     return {**row, "feasible": int(feasible(spec, row))}
 
 
-def run_specs(specs: list, decider: str, jobs: int = 1, timing=None) -> list[dict]:
+def run_specs(specs: list, decider: str, jobs: int = 1, timing=None,
+              offer_lock: str = policy.OFFER_LOCK_OFF) -> list[dict]:
     """
     Play every spec; return the rows in the specs' order.
 
     jobs > 1: forked processes, each playing every jobs-th spec (fork: the
     modules loaded by path and the specs are inherited, nothing is pickled
-    but the rows).
+    but the rows). `offer_lock` goes into the one factory the workers inherit.
     """
-    factory = decisions_factory(decider)  # a policy file is read once, before any fork
+    # A policy file is read once, before any fork; the lock is in this factory.
+    factory = decisions_factory(decider, offer_lock)
     if jobs <= 1 or len(specs) <= 1:
         return [play(spec, decider, timing, factory) for spec in specs]
     context = multiprocessing.get_context("fork")
@@ -270,17 +322,32 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--label", default=None,
                         help="the rows' policy column (a policy decider only)")
+    parser.add_argument("--offer-lock", choices=policy.OFFER_LOCKS,
+                        default=policy.OFFER_LOCK_OFF,
+                        help="a policy's waiting mask (Stage 2b; default off)")
     parser.add_argument("--out", type=Path, required=True, help="result directory")
     return parser
 
 
+def run_record(args: argparse.Namespace, episodes: int) -> dict:
+    """Return run.json's content: the set, the decider, the label, the lock, the weights."""
+    record = {"set": args.set, "decisions": args.decisions,
+              "label": row_label(args.decisions, args.label), "offer_lock": args.offer_lock,
+              "episodes": episodes}
+    if args.decisions.startswith(POLICY_PREFIX):
+        weights = Path(args.decisions[len(POLICY_PREFIX):]).expanduser()
+        record["weights_sha256"] = hashlib.sha256(weights.read_bytes()).hexdigest()
+    return record
+
+
 def main(argv: Optional[list[str]] = None) -> int:
-    """Play the selected episodes and write their rows; 0 on success."""
+    """Play the selected episodes and write their rows and run.json; 0 on success."""
     args = _parser().parse_args(argv)
     if any(r < 0 for r in args.repetitions or []) or args.jobs < 1:
         raise SystemExit("--repetitions must not be negative and --jobs must be positive")
-    decisions_factory(args.decisions)  # an unknown decider fails before any episode
+    decisions_factory(args.decisions, args.offer_lock)  # a bad decider fails before any episode
     row_label(args.decisions, args.label)  # so does a bad label
+    check_lock(args.decisions, args.label, args.offer_lock)  # and a lock its label hides
     out = args.out.expanduser()
     results = out / RESULTS_NAME
     if results.exists() and results.stat().st_size > 0:
@@ -288,9 +355,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     specs = select_specs(args.set, args.decisions, args.repetitions, args.seed, args.only,
                          args.label)
     started = time.time()
-    rows = run_specs(specs, args.decisions, args.jobs)
+    rows = run_specs(specs, args.decisions, args.jobs, offer_lock=args.offer_lock)
     for row in rows:
         metrics_model.write_row(results, row)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / RUN_NAME).write_text(json.dumps(run_record(args, len(rows)), indent=2) + "\n")
     outcomes = Counter(row["outcome"] for row in rows)
     print(f"{len(rows)} episodes in {time.time() - started:.1f} s -> {results}")
     print(", ".join(f"{name}: {n}" for name, n in sorted(outcomes.items())))

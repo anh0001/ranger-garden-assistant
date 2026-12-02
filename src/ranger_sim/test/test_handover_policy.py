@@ -107,6 +107,106 @@ def test_the_waiting_mask():
     assert not mask[:policy.N_SLOTS].any()
 
 
+# ---- Stage 2b: the offer lock --------------------------------------------------------------
+
+# A wait of 60 or 240 ticks of 0.05 s can read a hair under its step (now - start rounds).
+JUST_UNDER_PLACE = math.nextafter(CFG.hand_wait_sec, 0.0)
+JUST_UNDER_LONG = math.nextafter(CFG.hand_wait_long_sec, 0.0)
+WAITS = (0.0, 2.9, JUST_UNDER_PLACE, 3.0, 11.99, JUST_UNDER_LONG, 12.0, 20.0)
+WAIT_COMBINATIONS = [(w, p, r, h) for w in WAITS for p in (False, True)
+                     for r in (0, CFG.max_rechoices) for h in (False, True)]
+
+
+def _today(waited, place, rechoices):
+    """Return the mask of 3270d24 at actions 35 to 38, written out (WAIT OFFER PLACE RECHOOSE)."""
+    return [waited < CFG.hand_wait_long_sec, True, place, rechoices < CFG.max_rechoices]
+
+
+def _locked(waited, place, rechoices, hand, lock):
+    return policy.wait_mask(CFG, waited, place, rechoices, hand_extended=hand, offer_lock=lock)
+
+
+@pytest.mark.parametrize("waited, place, rechoices, hand", WAIT_COMBINATIONS)
+def test_the_lock_off_is_todays_mask(waited, place, rechoices, hand):
+    for mask in (policy.wait_mask(CFG, waited, place, rechoices),
+                 _locked(waited, place, rechoices, hand, "off")):
+        assert list(mask[policy.N_SLOTS:]) == _today(waited, place, rechoices)
+        assert not mask[:policy.N_SLOTS].any()
+
+
+def test_the_hand_lock_offers_to_a_hand_or_after_the_long_wait():
+    offer = policy.OFFER_ACTION
+
+    assert not _locked(0.0, True, 0, False, "hand")[offer]
+    assert not _locked(11.99, True, 0, False, "hand")[offer]
+    assert _locked(0.0, True, 0, True, "hand")[offer]
+    assert _locked(12.0, True, 0, False, "hand")[offer]
+    assert _locked(20.0, True, 0, False, "hand")[offer]
+    others = (policy.WAIT_ACTION, policy.PLACE_ACTION, policy.RECHOOSE_ACTION)
+    for waited, place, rechoices, hand in WAIT_COMBINATIONS:
+        locked = _locked(waited, place, rechoices, hand, "hand")
+        today = _today(waited, place, rechoices)
+        assert [locked[a] for a in others] == [today[0], today[2], today[3]]
+
+
+def test_the_hand_and_place_lock_also_holds_the_set_down_for_hand_wait_sec():
+    place = policy.PLACE_ACTION
+
+    assert not _locked(0.0, True, 0, False, "hand_and_place")[place]
+    assert not _locked(2.9, True, 0, False, "hand_and_place")[place]
+    assert _locked(3.0, True, 0, False, "hand_and_place")[place]
+    assert _locked(0.0, True, 0, True, "hand_and_place")[place]
+    for waited, table, rechoices, hand in WAIT_COMBINATIONS:
+        assert not _locked(waited, False, rechoices, hand, "hand_and_place")[place]
+        offers = {_locked(waited, table, rechoices, hand, lock)[policy.OFFER_ACTION]
+                  for lock in ("hand", "hand_and_place")}
+        assert len(offers) == 1  # OFFER as under the hand lock
+
+
+def test_a_lock_opens_at_a_rounded_step_as_the_wait_clock_decides():
+    # The WaitClock counts a step reached within 1e-9 s: the lock must open at that decision.
+    assert policy.WaitClock().due(JUST_UNDER_LONG, False)
+    assert _locked(JUST_UNDER_LONG, True, 0, False, "hand")[policy.OFFER_ACTION]
+    assert _locked(JUST_UNDER_LONG, True, 0, False, "hand")[policy.WAIT_ACTION]  # as off's
+    assert _locked(JUST_UNDER_PLACE, True, 0, False, "hand_and_place")[policy.PLACE_ACTION]
+    assert not _locked(JUST_UNDER_PLACE, True, 0, False, "hand_and_place")[policy.OFFER_ACTION]
+    ticks = [k for k in range(4000) if (k + 240) * 0.05 - k * 0.05 < CFG.hand_wait_long_sec]
+    assert ticks  # the rounding happens in the simulator's own clock arithmetic
+    waited = (ticks[0] + 240) * 0.05 - ticks[0] * 0.05
+    assert _locked(waited, True, 0, False, "hand")[policy.OFFER_ACTION]
+
+
+@pytest.mark.parametrize("lock", ["off", "hand", "hand_and_place"])
+def test_a_locked_mask_is_never_empty(lock):
+    for waited, place, rechoices, hand in WAIT_COMBINATIONS:
+        mask = _locked(waited, place, rechoices, hand, lock)
+        assert mask[policy.WAIT_ACTION] or mask[policy.OFFER_ACTION]
+        assert not mask[:policy.N_SLOTS].any()
+
+
+@pytest.mark.parametrize("bad", ["on", True, ""])
+def test_an_unknown_lock_is_refused(bad):
+    with pytest.raises(ValueError, match="offer_lock"):
+        policy.wait_mask(CFG, 0.0, False, 0, hand_extended=False, offer_lock=bad)
+    with pytest.raises(ValueError, match="offer_lock"):
+        policy.PolicyObserver(CFG, offer_lock=bad)
+    with pytest.raises(ValueError, match="offer_lock"):
+        policy.PolicyDecisions(CFG, policy.random_weights(0), offer_lock=bad)
+
+
+def test_the_lock_changes_the_mask_and_no_feature():
+    person = _person(0)
+    results = []
+    for observer in (policy.PolicyObserver(CFG), policy.PolicyObserver(CFG, offer_lock="hand")):
+        _, mask = observer.choose(person, core.candidates(person, CFG), False)
+        observer.chose(int(np.flatnonzero(mask)[0]))
+        results.append(observer.wait(person.facing, 0, 0.0, False, True))
+    (free_obs, free_mask), (locked_obs, locked_mask) = results
+
+    np.testing.assert_array_equal(free_obs, locked_obs)
+    assert free_mask[policy.OFFER_ACTION] and not locked_mask[policy.OFFER_ACTION]
+
+
 # ---- the forward pass and the weights ----------------------------------------------------------
 
 
@@ -193,6 +293,35 @@ def test_policy_decisions_wait_until_due_and_can_rechoose():
     decisions.should_rechoose(person.facing, person.facing, CFG.max_rechoices)
     assert decisions.wait_or_go(0.05, False, True) == policy.RECHOOSE  # not due: repeated
     assert decisions.wait_or_go(0.5, False, True) != policy.RECHOOSE  # masked now
+
+
+def _decisions(preferred, lock=None):
+    keywords = {} if lock is None else {"offer_lock": lock}
+    decisions = policy.PolicyDecisions(CFG, _bias_weights(preferred), **keywords)
+    person = _person(0)
+    decisions.choose_standoff(person, core.candidates(person, CFG), False)
+    return decisions
+
+
+def test_locked_decisions_wait_for_the_hand_or_the_long_wait():
+    decisions = _decisions(policy.OFFER_ACTION, "hand")
+    assert decisions.wait_or_go(0.0, False) == core.WAIT
+    assert decisions.wait_or_go(0.2, True) == core.OFFER  # a hand edge: due at once
+
+    decisions = _decisions(policy.OFFER_ACTION, "hand")
+    assert decisions.wait_or_go(0.0, False) == core.WAIT
+    assert decisions.wait_or_go(12.0, False) == core.OFFER
+
+    assert _decisions(policy.OFFER_ACTION).wait_or_go(0.0, False) == core.OFFER  # unlocked
+
+
+def test_only_the_hand_and_place_lock_holds_an_early_set_down():
+    assert _decisions(policy.PLACE_ACTION, "hand").wait_or_go(0.0, False, True) == core.PLACE
+
+    decisions = _decisions(policy.PLACE_ACTION, "hand_and_place")
+    assert decisions.wait_or_go(0.0, False, True) == core.WAIT
+    assert decisions.wait_or_go(2.5, False, True) == core.WAIT
+    assert decisions.wait_or_go(3.0, False, True) == core.PLACE
 
 
 def test_policy_decisions_keep_the_rules_speed_and_route():

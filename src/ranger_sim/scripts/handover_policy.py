@@ -13,6 +13,9 @@ version 2 (PolicyDecisions inherits request_scale and plan_route).
       rule's), or, with need_place, reaches both the offer and the table. At
       the pre-standoff: WAIT before hand_wait_long_sec, OFFER always, PLACE
       when some free standoff reaches the table, RECHOOSE while re-choices are left.
+      offer_lock (Stage 2b, default "off"): "hand" allows OFFER only to an extended
+      hand or once the wait reached hand_wait_long_sec; "hand_and_place" also holds
+      PLACE until the hand or hand_wait_sec.
   Observation: 399 values in [-2, 2]: 14 global (FEATURES) and 11 per slot
       (zeros when the slot is not free). The robot pose is what the decisions
       know without being told: nav_away_pose at the first choice, then the
@@ -72,6 +75,11 @@ ACTION_DIM = 39
 RECHOOSE = sim.RECHOOSE
 ANSWERS = {WAIT_ACTION: core.WAIT, OFFER_ACTION: core.OFFER, PLACE_ACTION: core.PLACE,
            RECHOOSE_ACTION: RECHOOSE}
+OFFER_LOCK_OFF, OFFER_LOCK_HAND, OFFER_LOCK_HAND_AND_PLACE = "off", "hand", "hand_and_place"
+OFFER_LOCKS = (OFFER_LOCK_OFF, OFFER_LOCK_HAND, OFFER_LOCK_HAND_AND_PLACE)
+# A wait has reached a limit within WaitClock.due's 1e-9 s: waited_sec is a difference of
+# tick times and can read a hair under 12.0 s at the decision the clock takes there.
+LOCK_REACHED_TOLERANCE_SEC = 1e-9
 GLOBAL_FEATURES = ("is_choice", "need_place", "facing_sin", "facing_cos", "hand_side",
                    "hand_extended", "occupied", "waited", "rechoices", "place_available",
                    "facing_turned", "robot_bearing_sin", "robot_bearing_cos", "robot_distance")
@@ -113,13 +121,30 @@ def slot_of(standoff: core.Standoff, cfg: core.HandoverConfig) -> int:
 
 
 def wait_mask(cfg: core.HandoverConfig, waited_sec: float, place_available: bool,
-              rechoices: int) -> np.ndarray:
-    """Return the valid actions at the pre-standoff (no slot)."""
+              rechoices: int, hand_extended: bool = False,
+              offer_lock: str = OFFER_LOCK_OFF) -> np.ndarray:
+    """
+    Return the valid actions at the pre-standoff (no slot).
+
+    With a lock other than "off", OFFER needs the measured hand or a wait that reached
+    hand_wait_long_sec (WAIT masked, or the limit within LOCK_REACHED_TOLERANCE_SEC: one of
+    WAIT and OFFER is always valid); "hand_and_place" also holds PLACE until the hand or
+    hand_wait_sec (rule version 2's patience), reached likewise.
+    """
+    core.check_choice("offer_lock", offer_lock, OFFER_LOCKS)
+    wait_open = waited_sec < cfg.hand_wait_long_sec
     mask = np.zeros(ACTION_DIM, dtype=bool)
-    mask[WAIT_ACTION] = waited_sec < cfg.hand_wait_long_sec
+    mask[WAIT_ACTION] = wait_open
     mask[OFFER_ACTION] = True
     mask[PLACE_ACTION] = bool(place_available)
     mask[RECHOOSE_ACTION] = rechoices < cfg.max_rechoices
+    if offer_lock != OFFER_LOCK_OFF:
+        reached = waited_sec + LOCK_REACHED_TOLERANCE_SEC
+        mask[OFFER_ACTION] = (bool(hand_extended) or not wait_open
+                              or reached >= cfg.hand_wait_long_sec)
+        if offer_lock == OFFER_LOCK_HAND_AND_PLACE:
+            mask[PLACE_ACTION] = bool(place_available) and (
+                bool(hand_extended) or reached >= cfg.hand_wait_sec)
     return mask
 
 
@@ -190,10 +215,13 @@ class PolicyObserver:
     """Build the policy's observations and masks from what the decisions are told."""
 
     def __init__(self, cfg: core.HandoverConfig, away_pose: core.Pose2D = sim.NAV_AWAY_POSE,
-                 observation_version: int = OBSERVATION_VERSION):
+                 observation_version: int = OBSERVATION_VERSION,
+                 offer_lock: str = OFFER_LOCK_OFF):
         _check_grid(cfg)
+        core.check_choice("offer_lock", offer_lock, OFFER_LOCKS)
         self.cfg = cfg
         self.observation_version = _check_version(observation_version)
+        self.offer_lock = offer_lock
         self.robot: core.Pose2D = tuple(away_pose)
         self.choices = 0  # choices made so far: the re-choices at the next one
         self.clock = WaitClock()
@@ -251,7 +279,8 @@ class PolicyObserver:
         if choice.slot is not None:
             block[choice.slot, _SLOT["chosen"]] = 1.0
         return (self._vector(values, block),
-                wait_mask(self.cfg, waited_sec, place_available, rechoices))
+                wait_mask(self.cfg, waited_sec, place_available, rechoices, hand_extended,
+                          self.offer_lock))
 
     def _global(self, facing, hand_extended, waited_sec, rechoices, place_available, *,
                 is_choice, occupied, person) -> list[float]:
@@ -376,13 +405,14 @@ class PolicyDecisions(rules_v2.RuleDecisionsV2):
     """The learned standoff, re-choice and wait-or-go; version 2's speed scale and route."""
 
     def __init__(self, cfg: core.HandoverConfig, weights: Union[Weights, str, Path],
-                 away_pose: core.Pose2D = sim.NAV_AWAY_POSE) -> None:
+                 away_pose: core.Pose2D = sim.NAV_AWAY_POSE,
+                 offer_lock: str = OFFER_LOCK_OFF) -> None:
         super().__init__(cfg)
         self.weights = weights if isinstance(weights, dict) else load_weights(weights)
         _check_slots(self.weights, cfg)
         # Stage 1's files have no observation_version: they observe as Stage 1 did.
         version = int(self.weights.get("observation_version", 1))
-        self.observer = PolicyObserver(cfg, away_pose, version)
+        self.observer = PolicyObserver(cfg, away_pose, version, offer_lock)
         self._facing_now, self._rechoices = 0.0, 0
         self._last = core.WAIT
 
