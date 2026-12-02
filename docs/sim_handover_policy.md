@@ -1027,6 +1027,83 @@ python3 src/ranger_sim/tools/analyze_handover_results.py $S2/sim/rule?_B_*/ \
 
 Written after the runs.
 
+2026-12-02. Five seeds trained to 301056 steps each in 4159 to 4839 s (62 to 72 steps/s, the
+five side by side), commit `d4701f1`, `run.json` and the weights' meta with
+`offer_lock: hand_and_place`. Stage 1b's extension rule would not have fired (the validation's
+`delivery_primary_mean_sec` changed by -0.24 to +0.03 s between 250000 and 300000 steps,
+against the rule's fall of more than 2.0 s).
+The 25 evaluation runs were played once (`stage3/run_eval.sh`), none repeated. Tables:
+`~/.ros/handover_results/stage3/stage3_tables.md` (9918 rows) and `stage3_heldout.md`. Every
+number is **in the kinematic simulator**.
+
+**Reading 1: the verdict holds against all four rule versions.** The tool's sentences:
+
+- "the Stage 3_lockplace policy is meaningfully better than rule version 1: in view by up to
+  5.87 s, worse in time_outside_35_sec by 5.04, worse in duration_sec by 5.9, worse in
+  person_reach_m by 0.0341, worse in offer share by 0.158."
+- "... meaningfully better than rule version 2: in view by up to 14.2 s, worse in violation
+  episodes by 1.6."
+- "... meaningfully better than rule version 3: in view by up to 5.94 s, worse in offer share
+  by 0.0929, worse in violation episodes by 0.6."
+- "... meaningfully better than rule version 4: in view by up to 5.94 s, worse in
+  time_outside_35_sec by 4.5, worse in time_outside_70_sec by 2.34, worse in duration_sec by
+  6.65, worse in offer share by 0.0929, worse in violation episodes by 0.6."
+
+Against rule version 2 (seeds 0 to 4):
+
+| set | primary diff (s) | success diff | stopped: seeds / rule 2 |
+|---|---|---|---|
+| A | -14.2 [-10.2, -15.7, -16.3, -12.6, -16.4] | -0.0538 [0, -0.0385, -0.0256, **-0.167**, -0.0385] | 0, 0, 0, 0, 0 / 0 |
+| B | -8.5 [-8.29, -8.61, -8.78, -8.5, -8.3] | -0.00772 [0, 0, -0.00551, -0.0202, -0.0129] | 0, 1, 0, 0, 1 / 1 |
+
+Seed 3 is below the 0.10 success margin on set A (62 of 78 feasible against 75: 12 set-downs
+against rule version 2's 24, 37 timeouts against 24); rule 2 lets one seed fail.
+
+**Reading 2: does not hold on set B.** `stopped`: set A 0 every seed (rule version 2: 0), set B
+0, 1, 0, 0, 1, mean 0.4 (rule version 2: 1): at most rule version 2's. Episodes with any
+violation: set A 0 every seed (0); **set B 1, 3, 3, 3, 3, mean 2.6 against rule version 2's 1**:
+above it, in seeds 1 to 4. Every one is `viol_stop_distance_sec` (0.05 to 0.5 s; smallest
+clearance 0.1395 to 0.1492 m against the 0.15 m stop distance) in an episode where the person
+turns by 36° to 56°: episodes 89, 240, 286, 562 and 612. Episode 286 is rule version 2's own
+(`stopped` at 0.1483 m; seeds 1 and 4 stop there too, seed 2 hands over at 0.1492 m). These are
+cause C's episodes; the margins are inside the simulator's park error.
+
+**Reading 3: robust** on `B_fast`, on `B_slow` and on `B_slow_limit` (Stage 2's reading,
+`stage3_heldout.md`).
+
+**Reading 4: trained with the lock against played with the lock** (family means; set A / set B).
+
+| | `stage1b` (unlocked) | `stage1b_lockplace` (played) | `stage3_lockplace` (trained) | rule 2 |
+|---|---|---|---|---|
+| paired primary diff against rule 2 (s) | -17.1 / -9.1 | -15.9 / -8.7 | -14.2 / -8.5 | |
+| `stopped` | 2.4 / 0 | 0.6 / 0 | 0 / 0.4 | 0 / 1 |
+| violation episodes | 2.4 / 5.6 | 0.6 / 0.8 | 0 / 2.6 | 0 / 1 |
+| handover | 46.8 / 431.4 | 46.0 / 429.4 | 45.8 / 434.6 | 51 / 432 |
+| set_down | 28.2 / 74.4 | 29.0 / 61.6 | 25.0 / 46.0 | 24 / 69 |
+| timeout | 24.0 / 374.6 | 24.0 / 379.8 | 28.2 / 370.2 | 24 / 368 |
+| no_standoff | 0.6 / 119.6 | 2.4 / 128.8 | 3.0 / 148.8 | 3 / 129 |
+| re-choices per episode | 0.400 / 0.369 | 0.831 / 0.827 | 0.714 / 0.632 | 0.059 / 0.095 |
+| delivered: `duration_sec` | 105.8 / 86.1 | 108.6 / 87.2 | 117.9 / 87.2 | 115.7 / 99.7 |
+| delivered: `person_reach_m` | 0.363 / 0.398 | 0.360 / 0.398 | 0.358 / 0.401 | 0.391 / 0.394 |
+| delivered: share from outside ±70° | 0.256 / 0.379 | 0.251 / 0.364 | 0.271 / 0.372 | 0.320 / 0.355 |
+
+`B_slow_limit`, timeouts among the hand-extends feasible episodes: `stage1b` 39, 68, 33, 51, 42;
+`stage1b_lockplace` 0 each; **`stage3_lockplace` 5, 24, 20, 18, 14** (rule version 2: 1);
+success on the 544 feasible: 448, 428, 433, 425, 440 (rule version 2: 469; at most 0.081
+below, inside the margin). Why a policy trained with the lock times out there where the played
+lock did not was not traced. Condition 33 of set A: `no_standoff` in all five seeds and all
+three repetitions (as rule version 2); no seed stops.
+
+**What this means, by the pre-stated sentence.** Readings 1 and 3 hold, reading 2 does not:
+the policy trained with the lock is, in the kinematic simulator, meaningfully better than every
+rule version and robust to the held-out reaction delays, but it has more stop-distance
+violation episodes on set B than rule version 2 (2.6 against 1), all in episodes where the
+person turns during the reach (cause C). Training with the lock did not beat playing Stage 1b's
+weights with it: it keeps less of the delivery gain (-14.2 / -8.5 s against -15.9 / -8.7 s),
+has more set B violation episodes (2.6 against 0.8) and brings back timeouts on `B_slow_limit`
+(16.2 against 0); it removes set A's stops (0 against 0.6). No second round follows without the
+user. Sets A and B were used for the fifth time; one round, five seeds; nothing ran in Gazebo.
+
 ## Known limitations
 
 - **The simulator is an approximation fitted to one scene and two rule versions.** It passed
@@ -1062,6 +1139,10 @@ Written after the runs.
   ran in Gazebo with the lock, sets A and B were used for the fourth time, and "would pass /
   would not pass" applies Stage 1b's rules to policies they were not locked for. A policy
   retrained with the lock could do better or worse than what was measured.
+- **Stage 3 is one round in the kinematic simulator**: five seeds trained with the
+  `hand_and_place` lock, the lock variant chosen after Stage 2b's numbers on sets A and B, which
+  it used for the fifth time; its set B violation episodes hang on 1 to 10 mm under the stop
+  distance, less than the simulator's park error; nothing ran in Gazebo with the lock.
 - **The 0.5 s hold of the free-standoff re-choice** (`NON_FREE_HOLD_SEC`) leaves 3 of 855
   no-turn episodes of set B re-choosing on noise (rule version 2) and delays a real re-choice
   by 0.5 s.
