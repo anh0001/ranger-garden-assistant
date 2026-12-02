@@ -101,6 +101,7 @@ def run_info(argv: list[str], args: argparse.Namespace) -> dict:
         "envs": args.envs, "eval_every": args.eval_every, "resume": str(args.resume or ""),
         "hyperparameters": HYPERPARAMETERS, "net_arch": NET_ARCH, "activation": "tanh",
         "observation_version": policy.OBSERVATION_VERSION,
+        "offer_lock": args.offer_lock,
         "versions": library_versions(), "commit": _git("rev-parse", "HEAD"),
         "dirty": bool(_git("status", "--porcelain", "--", "src/ranger_sim")),
         "config_sha256": {name: hashlib.sha256((PKG / name).read_bytes()).hexdigest()
@@ -135,6 +136,7 @@ def save_policy(model, path: Path, info: dict) -> None:
     """
     meta = {key: info.get(key) for key in ("seed", "commit", "dirty", "versions",
                                            "config_sha256")}
+    meta["offer_lock"] = info.get("offer_lock", policy.OFFER_LOCK_OFF)
     meta["timesteps"] = int(model.num_timesteps)
     policy.save_weights(path, policy_arrays(model), meta,
                         observation_version=int(info.get("observation_version", 1)))
@@ -169,9 +171,11 @@ def validation_summary(rows: list[dict], timesteps: int) -> dict:
     }
 
 
-def validate(weights_path: Path, timesteps: int, jobs: int, specs: list) -> dict:
-    """Play the validation episodes with the policy file; return their summary."""
-    rows = simbatch.run_specs(specs, f"{simbatch.POLICY_PREFIX}{weights_path}", jobs)
+def validate(weights_path: Path, timesteps: int, jobs: int, specs: list,
+             offer_lock: str = policy.OFFER_LOCK_OFF) -> dict:
+    """Play the validation episodes with the policy file (under its lock); return their summary."""
+    rows = simbatch.run_specs(specs, f"{simbatch.POLICY_PREFIX}{weights_path}", jobs,
+                              offer_lock=offer_lock)
     return validation_summary(rows, timesteps)
 
 
@@ -187,10 +191,10 @@ def _append(path: Path, row: dict) -> None:
 # ---- training ----------------------------------------------------------------------------------
 
 
-def make_env(seed: int, index: int):
-    """Return a factory of the index-th training environment."""
+def make_env(seed: int, index: int, offer_lock: str = policy.OFFER_LOCK_OFF):
+    """Return a factory of the index-th training environment (with the run's offer lock)."""
     def make():
-        return envs.HandoverEnv(train_seed=seed, env_index=index)
+        return envs.HandoverEnv(train_seed=seed, env_index=index, offer_lock=offer_lock)
     return make
 
 
@@ -218,7 +222,8 @@ def _callback(out: Path, info: dict, every: int, jobs: int, specs: list):
             self.model.save(out / f"model_{steps}.zip")
             weights = out / f"policy_{steps}.npz"
             save_policy(self.model, weights, info)
-            summary = validate(weights, steps, jobs, specs)
+            summary = validate(weights, steps, jobs, specs,
+                               info.get("offer_lock", policy.OFFER_LOCK_OFF))
             _append(out / "validation.csv", summary)
             print(f"[{steps}] validation: {json.dumps(summary)}", flush=True)
 
@@ -234,7 +239,8 @@ def train(args: argparse.Namespace, info: dict) -> None:
 
     torch.set_num_threads(1)
     out = args.out
-    vec = SubprocVecEnv([make_env(args.seed, i) for i in range(args.envs)], start_method="fork")
+    vec = SubprocVecEnv([make_env(args.seed, i, args.offer_lock) for i in range(args.envs)],
+                        start_method="fork")
     try:
         if args.resume:
             model = MaskablePPO.load(args.resume, env=vec, device="cpu")
@@ -268,6 +274,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--validation", type=int, default=envs.SEEDS["validation_episodes"],
                         help="validation episodes per checkpoint (default all 200)")
     parser.add_argument("--resume", type=Path, default=None, help="continue this model.zip")
+    parser.add_argument("--offer-lock", choices=policy.OFFER_LOCKS,
+                        default=policy.OFFER_LOCK_OFF,
+                        help="Stage 3: train (and validate) under this waiting mask "
+                             "(handover_policy.wait_mask; default off)")
     return parser
 
 

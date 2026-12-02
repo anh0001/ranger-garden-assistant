@@ -143,3 +143,49 @@ def test_re_exporting_a_model_without_an_observation_version_keeps_version_1(tra
     training.save_policy(model, tmp_path / "old.npz", {"seed": 0})  # a Stage 1 run.json
 
     assert int(training.policy.load_weights(tmp_path / "old.npz")["observation_version"]) == 1
+
+
+# ---- Stage 3: training with the offer lock ----------------------------------------------------
+
+
+def _args(training, tmp_path, *extra):
+    return training._parser().parse_args(["--seed", "0", "--out", str(tmp_path), *extra])
+
+
+def test_a_run_is_unlocked_by_default_and_records_it(trained, tmp_path):
+    training, _ = _modules()
+
+    assert json.loads((trained / "run.json").read_text())["offer_lock"] == "off"
+    meta = json.loads(str(training.policy.load_weights(trained / "policy.npz")["meta"]))
+    assert meta["offer_lock"] == "off"
+    assert _args(training, tmp_path).offer_lock == "off"
+
+
+def test_the_lock_reaches_the_record_the_environments_and_the_validation(tmp_path, monkeypatch):
+    training, _ = _modules()
+    args = _args(training, tmp_path, "--offer-lock", "hand_and_place")
+    seen = {}
+
+    def run_specs(specs, decider, jobs=1, timing=None, offer_lock="off"):
+        seen["offer_lock"] = offer_lock
+        return [{"outcome": "handover", "hand_extends": "1", "success": "1",
+                 "time_outside_70_sec": "5.0", "delivery_outside_70_sec": "12.0",
+                 "duration_sec": "90.0", "waiting_sec": "1.0", "person_reach_m": "0.3"}]
+
+    monkeypatch.setattr(training.simbatch, "run_specs", run_specs)
+
+    info = training.run_info(["--seed", "0"], args)
+    env = training.make_env(0, 0, args.offer_lock)()
+    env.reset()
+    training.validate(tmp_path / "policy.npz", 1000, 1, [object()], args.offer_lock)
+
+    assert info["offer_lock"] == "hand_and_place"
+    assert env._observer.offer_lock == "hand_and_place"
+    assert seen == {"offer_lock": "hand_and_place"}
+
+
+def test_an_unknown_lock_is_refused_by_the_parser(tmp_path):
+    training, _ = _modules()
+
+    with pytest.raises(SystemExit):
+        _args(training, tmp_path, "--offer-lock", "always")

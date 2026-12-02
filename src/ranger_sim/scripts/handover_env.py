@@ -251,10 +251,13 @@ class HandoverEnv(_EnvBase):
                  timing: Optional["sim.SimTiming"] = None,
                  ranges: SamplerRanges = SamplerRanges(),
                  reward: RewardWeights = RewardWeights(),
-                 max_steps: int = SEEDS["max_steps"]) -> None:
+                 max_steps: int = SEEDS["max_steps"],
+                 offer_lock: str = policy.OFFER_LOCK_OFF) -> None:
         if gymnasium is None:
             raise ImportError("HandoverEnv needs gymnasium (the training environment)")
+        core.check_choice("offer_lock", offer_lock, policy.OFFER_LOCKS)
         super().__init__()
+        self.offer_lock = offer_lock  # Stage 3: the waiting mask the policy is trained under
         self.observation_space = spaces.Box(-policy.FEATURE_CLIP, policy.FEATURE_CLIP,
                                             (policy.OBS_DIM,), np.float32)
         self.action_space = spaces.Discrete(policy.ACTION_DIM)
@@ -323,7 +326,8 @@ class HandoverEnv(_EnvBase):
         self._episode = sim.KinematicEpisode(spec, self.cfg, rules_v2.RuleDecisionsV2,
                                              self.timing)
         self._steps = self._episode.steps()
-        self._observer = policy.PolicyObserver(self._episode.cfg, sim.NAV_AWAY_POSE)
+        self._observer = policy.PolicyObserver(self._episode.cfg, sim.NAV_AWAY_POSE,
+                                               offer_lock=self.offer_lock)
         self._pending, self.row, self._decisions, self._accrued = None, None, 0, 0.0
 
     def _advance(self, answer) -> bool:

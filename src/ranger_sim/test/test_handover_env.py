@@ -222,3 +222,66 @@ def test_the_env_observes_with_the_current_observation_version():
     env.reset(options={"spec": _specs()[0]})
 
     assert env._observer.observation_version == policy.OBSERVATION_VERSION == 2
+
+
+# ---- Stage 3: the offer lock in the training environment --------------------------------------
+
+LOCK = P.OFFER_LOCK_HAND_AND_PLACE
+
+
+def _eager(obs, mask):
+    """Offer as early as the mask allows (what the lock is there to hold back)."""
+    if dict(zip(P.FEATURES, obs))["is_choice"]:
+        return int(np.flatnonzero(mask)[-1])
+    return P.OFFER_ACTION if mask[P.OFFER_ACTION] else P.WAIT_ACTION
+
+
+class EagerLocked(P.PolicyDecisions):
+    """PolicyDecisions with the lock, answering with _eager instead of a network."""
+
+    def __init__(self, cfg):
+        super().__init__(cfg, P.random_weights(0), offer_lock=LOCK)
+
+    def _act(self, obs, mask):
+        return _eager(obs, mask)
+
+
+def _early_waits(env, spec):
+    """Play `spec` eagerly; return the row and the masks of the waits without a hand before 12 s."""
+    obs, _ = env.reset(options={"spec": spec})
+    masks = []
+    while True:
+        mask = env.action_masks()
+        features = dict(zip(P.FEATURES, obs))
+        # Clear of the 12.0 s limit, which the lock reaches within its 1e-9 s tolerance.
+        if not (features["is_choice"] or features["hand_extended"]) and features["waited"] < 0.99:
+            masks.append(mask)
+        obs, _, terminated, _, info = env.step(_eager(obs, mask))
+        if terminated:
+            return info["row"], masks
+
+
+def test_the_env_is_unlocked_by_default():
+    masks = [m for spec in _specs() for m in _early_waits(envs.HandoverEnv(), spec)[1]]
+
+    assert masks and all(m[P.OFFER_ACTION] for m in masks)
+
+
+def test_a_locked_env_holds_the_offer_until_the_hand_is_out():
+    env = envs.HandoverEnv(offer_lock=LOCK)
+
+    masks = [m for spec in _specs() for m in _early_waits(env, spec)[1]]
+
+    assert masks and not any(m[P.OFFER_ACTION] for m in masks)
+
+
+def test_a_locked_env_plays_the_episode_locked_policy_decisions_play():
+    env = envs.HandoverEnv(offer_lock=LOCK)
+
+    for spec in _specs():
+        assert _early_waits(env, spec)[0] == sim.run_episode(spec, EagerLocked, CFG), spec
+
+
+def test_an_unknown_lock_is_refused():
+    with pytest.raises(ValueError, match="offer_lock"):
+        envs.HandoverEnv(offer_lock="always")
