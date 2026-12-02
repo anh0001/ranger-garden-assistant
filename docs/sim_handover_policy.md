@@ -1122,6 +1122,54 @@ user. Sets A and B were used for the fifth time; one round, five seeds; nothing 
   four rule versions and "robust" on the three held-out sets. It is the only family for which
   all three readings hold; `stage1b` and `stage3_lockplace` fail reading 2.
 
+*Note (2026-12-02, the trace the note above left open; post hoc, not pre-stated):* the 13
+(seed, episode) rows of set B with `viol_stop_distance_sec` > 0 were replayed with the same
+weights, lock and spec, with a log of every violating tick, the person's true facing and each
+MPC reach (`~/.ros/handover_results/stage3/violation_trace.md`). All 13 rows reproduce the rows
+on disk (outcome and violation time). In the kinematic simulator:
+
+| seed | episode | scripted turn (deg) at (s), phase | reach: begins to ends (s) | violating ticks in the reach (s) | clearance at reach start (m) | park pose against the facing before / after the turn (m) | smallest true clearance (m) | outcome |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 89 | +41.5 at 68.45, OFFER | 68.20 to 77.95 | 8: 75.80 to 77.75 (and 2 in RETREAT, 95.95 to 96.20) | 0.563 | 0.516 / 0.089 | 0.1395 | handover |
+| 4 | 89 | +41.5 at 68.45, OFFER | 68.20 to 77.95 | 8: 75.80 to 77.75 (and 2 in RETREAT) | 0.563 | 0.516 / 0.089 | 0.1395 | handover |
+| 1 | 240 | +56.1 at 66.90, OFFER | 65.40 to 75.75 | 3: 75.40 to 75.70 | 0.784 | 0.512 / 0.138 | 0.1464 | handover |
+| 3 | 240 | +56.1 at 68.15, OFFER | 66.65 to 73.50 | 3: 72.75 to 73.25 | 0.685 | 0.500 / 0.126 | 0.1466 | handover |
+| 4 | 240 | +56.1 at 68.15, OFFER | 66.65 to 73.50 | 3: 72.75 to 73.25 | 0.685 | 0.500 / 0.126 | 0.1466 | handover |
+| 1 | 286 | +35.9 at 68.05, OFFER | 66.90 to 76.65 | 2: 75.10 to 75.45 | 0.566 | 0.519 / 0.109 | 0.1483 | stopped |
+| 4 | 286 | +35.9 at 68.05, OFFER | 66.90 to 76.65 | 2: 75.10 to 75.45 | 0.566 | 0.519 / 0.109 | 0.1483 | stopped |
+| 2 | 286 | +35.9 at 67.10, TRANSIT | 68.40 to 76.85 | 1: 76.80 | 0.373 | 0.559 / 0.148 | 0.1492 | handover |
+| 0 | 562 | +45.8 at 66.05, TRANSIT | 67.30 to 78.70 | 2: 78.45 to 78.65 | 0.442 | 0.580 / 0.143 | 0.1487 | handover |
+| 3 | 562 | +45.8 at 66.05, TRANSIT | 67.30 to 78.70 | 2: 78.45 to 78.65 | 0.442 | 0.580 / 0.143 | 0.1487 | handover |
+| 2 | 562 | +45.8 at 66.05, TRANSIT | 67.85 to 75.90 | 1: 75.35 | 0.348 | 0.569 / 0.133 | 0.1488 | handover |
+| 2 | 612 | +38.0 at 64.15, TRANSIT | 67.60 to 76.05 | 1: 76.05 | 0.372 | 0.564 / 0.146 | 0.1489 | handover |
+| 3 | 612 | +38.0 at 64.15, TRANSIT | 67.60 to 76.05 | 1: 76.05 | 0.372 | 0.564 / 0.146 | 0.1489 | handover |
+
+- **Where the ticks fall.** 37 of the 41 violating ticks (0.05 s each) are in the OFFER phase,
+  inside the MPC's reach; 4 are in the RETREAT of episode 89 (seeds 1 and 4). None is in
+  TRANSIT, APPROACH or a wait. The 0.5 s of episode 89 is the largest; the others are 0.05 to
+  0.15 s.
+- **Seven rows are cause C as Stage 1b defined it** (episodes 89, 240 and 286 in seeds 1, 3
+  and 4): the person's scripted turn comes 0.25 to 1.5 s **after** the reach began. The park
+  pose the reach was sent to is 0.50 to 0.52 m clear of the person as faced before the turn and
+  0.089 to 0.138 m as faced after it.
+- **Six rows are not cause C** (episodes 286, 562 and 612 in seeds 0, 2 and 3): the turn came
+  in TRANSIT, 1.25 to 3.45 s **before** the reach began, after one or two re-choices. The reach
+  started 0.35 to 0.44 m clear and its park pose lies 0.133 to 0.148 m from the person as
+  already turned, 2 to 17 mm inside the 0.15 m stop distance: the reach itself is sent under
+  the stop distance. The base is held at the line, so each row has one or two ticks, at 0.1487
+  to 0.1492 m.
+- **What a violating tick is here.** `_mpc_move` checks the measured clearance before a tick's
+  step and holds the base under 0.15 m; the tick that crosses the line still moved, and so does
+  a tick whose noisy measured clearance reads above the line while the true one is under it
+  (episode 89: measured 0.128 to 0.160 m against true 0.1395 to 0.1488 m).
+
+What is and is not established: the violation is in the reach in every row (measured). Seven
+rows need the person to turn during the reach; six need only a park pose computed 2 to 17 mm
+too close to a person who has finished turning. Not established: whether rule version 2 or the
+other families have rows of the second kind (rule version 2's one row, 286, was traced as cause
+C in Stage 1b); whether Gazebo's reach ends where the simulator's park pose does (Stage 2
+measured up to 0.07 m of park error, more than every margin here).
+
 ## Known limitations
 
 - **The simulator is an approximation fitted to one scene and two rule versions.** It passed
