@@ -1170,6 +1170,37 @@ other families have rows of the second kind (rule version 2's one row, 286, was 
 C in Stage 1b); whether Gazebo's reach ends where the simulator's park pose does (Stage 2
 measured up to 0.07 m of park error, more than every margin here).
 
+*Correction (2026-12-02, a second read-only replay of all 13 rows; replaces two statements of
+the trace above):*
+- **The seven cause C rows stand, with other numbers.** "0.50 to 0.52 m as faced before the
+  turn" used the episode's first facing, not the facing the reach was sent against (the person
+  first turns to the robot at about 39 s, in AWAY). Against the facing at the reach's start the
+  park pose is 0.310 to 0.512 m clear (episode 89: 0.310, 286: 0.313, 240: 0.500 and 0.512),
+  and 0.089 to 0.138 m after the turn. None was under the stop distance when the reach began.
+- **The six other rows are a standoff chosen before the turn, not a park pose computed too
+  close.** In each, the last standoff choice (a RECHOOSE at 63.90 to 64.65 s; seeds 0 and 3 of
+  episode 562 chose twice, at 64.10 and 64.20 s) comes 0.25 to 2.45 s **before** the scripted
+  turn (64.15 to 67.10 s, in TRANSIT). The policy then waits at the pre-standoff and answers
+  OFFER at the first decision with the hand out (66.90 to 68.00 s), from the standoff chosen
+  against the old facing; its park pose is 0.133 to 0.148 m from the person as turned. The
+  standoff was not re-chosen after the turn: the automatic re-choice (non-free for 0.5 s) did
+  not fire, and whether RECHOOSE was still valid at that decision was not logged
+  (`max_rechoices` is 2; the rows had used 1, and 2 in seeds 0 and 3 of episode 562).
+- So all 13 rows are a person who turns after the standoff was chosen: in seven during the
+  reach, in six during the transit to the pre-standoff. The 2 to 17 mm of the six are inside
+  the 0.07 m park error against Gazebo; whether they exist there needs a Gazebo run.
+
+| seed | episode | scripted turn at (s), phase | standoff choices at (s) | OFFER answered at (s) | reach begins (s) | park pose against the facing at reach start / after the turn (m) |
+|---|---|---|---|---|---|---|
+| 1, 4 | 89 | 68.45, OFFER | 44.40 | 67.80 | 68.20 | 0.310 / 0.089 |
+| 1 | 240 | 66.90, OFFER | 44.65 | 65.00 | 65.40 | 0.512 / 0.138 |
+| 3, 4 | 240 | 68.15, OFFER | 44.65 | 66.25 | 66.65 | 0.500 / 0.126 |
+| 1, 4 | 286 | 68.05, OFFER | 45.05 | 66.50 | 66.90 | 0.313 / 0.109 |
+| 2 | 286 | 67.10, TRANSIT | 45.05, 64.65 | 68.00 | 68.40 | 0.148 / 0.148 |
+| 0, 3 | 562 | 66.05, TRANSIT | 44.85, 64.10, 64.20 | 66.90 | 67.30 | 0.143 / 0.143 |
+| 2 | 562 | 66.05, TRANSIT | 44.85, 64.10 | 67.45 | 67.85 | 0.133 / 0.133 |
+| 2, 3 | 612 | 64.15, TRANSIT | 44.70, 63.90 | 67.20 | 67.60 | 0.146 / 0.146 |
+
 ## Known limitations
 
 - **The simulator is an approximation fitted to one scene and two rule versions.** It passed
