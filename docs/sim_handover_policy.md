@@ -1104,6 +1104,24 @@ has more set B violation episodes (2.6 against 0.8) and brings back timeouts on 
 (16.2 against 0); it removes set A's stops (0 against 0.6). No second round follows without the
 user. Sets A and B were used for the fifth time; one round, five seeds; nothing ran in Gazebo.
 
+*Note (2026-12-02, after the results were committed; a correction, not pre-stated):*
+- **The violation episodes' phase was not traced.** The rows show a `viol_stop_distance_sec` of
+  0.05 to 0.5 s and a person who turns by 36° to 56° in episodes 89, 240, 286, 562 and 612;
+  they do not show the phase. "During the reach (cause C)" above is an attribution, not a
+  measurement: Stage 1b put episode 562's 0.1 s down to noise around 0.15 m during the retreat,
+  and only episode 286 is a traced cause C episode (rule version 2's).
+- **The row reading 4 promised and the table lacks**, success on feasible (set A / set B):
+  `stage1b` 0.962 / 0.868, `stage1b_lockplace` 0.962 / 0.868, `stage3_lockplace` 0.908 / 0.860,
+  rule version 2 0.962 / 0.868.
+- **"Did not beat" is too strong for set B's delivery gain**: -8.5 s against -8.7 s is inside
+  the seeds' spread (-8.29 to -8.78 s), and reading 4 is descriptive. What the rows show: no
+  gain from training with the lock was seen on set B, and less was kept on set A.
+- **Where the families stand on readings 1 to 3** (rows on disk, the same counting): the
+  Stage 1 family as trained has 0 violation episodes on set A in every seed and 0, 1, 1, 1, 1
+  on set B (mean 0.8 against rule version 2's 1), no `stopped` episode, the verdict against all
+  four rule versions and "robust" on the three held-out sets. It is the only family for which
+  all three readings hold; `stage1b` and `stage3_lockplace` fail reading 2.
+
 ## Known limitations
 
 - **The simulator is an approximation fitted to one scene and two rule versions.** It passed
