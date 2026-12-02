@@ -981,6 +981,52 @@ different place (`hand` in the delivery gain and one seed per family, `hand_and_
 set-downs), which looks like policies answering off their training distribution, so the lock is
 better judged on a policy retrained with it than on these numbers.
 
+## Stage 3: a policy trained with the offer lock
+
+2026-12-02. Stage 2b played policies with a lock they were never trained with. Stage 3 trains
+one family with it. This section was written, and `~/.ros/handover_results/stage3/prestated.md`
+with its checksum (`prestated.sha256`) was taken from it, **before any training run of Stage 3**;
+the text above "Results (Stage 3)" is not edited after the runs.
+
+### Pre-stated readings (Stage 3)
+
+> **What Stage 3 is.** One new policy family, `stage3_lockplace` (seeds 0 to 4), trained from scratch in the kinematic simulator with the offer lock `hand_and_place` in its training environment (the user's choice of 2026-12-02: this variant, one round of training, stop when verified). Everything else is Stage 1b's: the reward on `delivery_outside_70_sec`, observation version 2, the distribution, the hyperparameters, 8 environments, 300000 steps. The lock is part of the decider: the family is trained, validated and evaluated with `--offer-lock hand_and_place`. No Gazebo, no change to the hard layer, the configs, the reward, the locked thresholds or the verdict code. It answers the question Stage 2b left open: what a policy trained with the lock is worth.
+>
+> **Budget and what is not chosen.** One round: five seeds, 300000 steps each. Stage 1b's extension rule (to 600000 steps) is not applied; whether it would have fired is reported. Every seed's final `policy.npz` is evaluated: no checkpoint is picked, no seed is dropped, nothing is retrained for its numbers. A run is repeated only if it crashed or was started with a wrong option (its directory is kept as `<dir>_invalid_<reason>`). `validation.csv` (the 200 validation episodes, played under the lock) is the only signal looked at during training; it is reported and decides nothing.
+>
+> **The test sets are opened once.** After training, each seed plays sets A, B, `B_fast`, `B_slow` and `B_slow_limit` once (25 runs, `stage3/sim/stage3_lockplace_seed<k>_<set>`). They are compared with rows already on disk and not re-run: rule versions 1 to 4 (`stage1b/sim`, `stage2/sim`), and for reading 4 the `stage1b` and `stage1b_lockplace` families (`stage1b/sim`, `stage2/sim`, `stage2b/sim`).
+>
+> **Reading 1: the verdict.** `analyze_handover_results.py --stage1b` on rule versions 1 to 4 and the new family, sets A and B: its sentence against each rule version, unchanged ("meaningfully better" or "not meaningfully better", with the failed rules and the worse metrics it names). Stage 3's success predicate is that all four sentences read "meaningfully better". The rules were locked for a policy as trained; here the policy as trained includes its lock.
+>
+> **Reading 2: stops and violations against rule version 2** (the user's reading, 2026-12-02, of the forge criterion "no hard-limit violation": not more than rule version 2 on the same set). On set A and on set B, the family's mean number of `stopped` episodes and of episodes with any violation, and each seed's, beside rule version 2's (A: 0 and 0; B: 1 and 1). "Holds" when the family mean is at most rule version 2's on both sets for both counts; the seeds above it are named.
+>
+> **Reading 3: held-out reaction delays.** Stage 2's reading (`--stage2`) of `B_fast`, `B_slow` and `B_slow_limit` for the family: "robust" or "not robust: rule k", per set.
+>
+> **Reading 4: trained with the lock against played with the lock** (descriptive, no threshold). On sets A and B, beside `stage1b` (unlocked) and `stage1b_lockplace` (Stage 1b's weights played with the lock): the paired difference of `delivery_outside_70_sec` against rule version 2 per seed and as mean [min, max]; success on feasible; the outcome mix; the mean re-choices; over the delivered episodes `duration_sec`, `person_reach_m` and the share of deliveries from outside ±70°; on `B_slow_limit` the timeouts among the hand-extends feasible episodes. Condition 33 of set A is listed per seed.
+>
+> **What the outcome will mean.** All of readings 1 to 3 hold: in the kinematic simulator the forge criteria that the simulator can measure are met by a policy trained with the lock; what is left is Gazebo (the lock, the difference to the simulator) and the sofa. Reading 1 fails: the sentence and its failed rule are reported as the result; no second round follows without the user.
+>
+> **What limits every reading.** Sets A and B are used for the fifth time, and the lock variant was chosen after Stage 2b's numbers on them. One round, five seeds. The simulator's MPC is a duration and a park pose (park error up to 0.07 m against Gazebo in Stage 2), so counts that hang on the 0.15 m stop distance are not reliable to the millimetre; set A's stop count is one condition (33) at one timing. Nothing here runs in Gazebo.
+
+### How to run (Stage 3)
+
+```bash
+S3=~/.ros/handover_results/stage3; S1B=~/.ros/handover_results/stage1b; S2=~/.ros/handover_results/stage2
+PYTHONNOUSERSITE=1 ~/.venvs/handover-train/bin/python src/ranger_sim/tools/train_handover_policy.py \
+    --seed 0 --offer-lock hand_and_place --out $S3/train/seed0
+python3 src/ranger_sim/tools/run_handover_sim_batch.py --set B --jobs 16 --offer-lock hand_and_place \
+    --label stage3_lockplace_seed0 --decisions policy:$S3/train/seed0/policy.npz \
+    --out $S3/sim/stage3_lockplace_seed0_B
+python3 src/ranger_sim/tools/analyze_handover_results.py $S1B/sim/rule?_{A,B}/ \
+    $S3/sim/stage3_lockplace_seed?_{A,B}/ --stage1b --out $S3/stage3_tables.md
+python3 src/ranger_sim/tools/analyze_handover_results.py $S2/sim/rule?_B_*/ \
+    $S3/sim/stage3_lockplace_seed?_B_*/ --stage2 --out $S3/stage3_heldout.md
+```
+
+### Results (Stage 3)
+
+Written after the runs.
+
 ## Known limitations
 
 - **The simulator is an approximation fitted to one scene and two rule versions.** It passed
