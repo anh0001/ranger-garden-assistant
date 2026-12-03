@@ -156,6 +156,8 @@ if(BUILD_TESTING)
     ENV ${RANGER_SIM_TEST_ENV})
   ament_add_pytest_test(test_run_handover_batch test/test_run_handover_batch.py
     ENV ${RANGER_SIM_TEST_ENV})
+  ament_add_pytest_test(test_judge_handover_g0 test/test_judge_handover_g0.py
+    ENV ${RANGER_SIM_TEST_ENV})
   # Stage 0.5: rule version 2, the scan check, the analysis of the results.
   ament_add_pytest_test(test_handover_rules_v2 test/test_handover_rules_v2.py
     ENV ${RANGER_SIM_TEST_ENV})
