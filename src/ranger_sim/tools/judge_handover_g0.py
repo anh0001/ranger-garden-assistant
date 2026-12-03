@@ -146,7 +146,7 @@ def judge_withdrawal(row: dict, record: Optional[dict], paused: bool) -> dict:
         # The driver restores the governor's request at the first leg's start, which is
         # the request's own time: the sample that shows the pause is the last one up to it.
         before = [s for s in samples if s["t"] <= request["t"]]
-        first = before[-1] if before else None
+        first = before[-1] if before else next(iter(samples), None)
         start = _event(events, "leg_start")
         restored = start is not None and any(
             (s["scale_request"] or 0.0) > 0.0
