@@ -1,0 +1,19 @@
+{
+  "phase": "done",
+  "round": 5,
+  "threadId": "7a5a6743df4b",
+  "last_score": 8.65,
+  "last_verdict": "READY",
+  "status": "completed",
+  "timestamp": "2026-12-02T21:11:23+09:00",
+  "reviewer_route": {
+    "backend": "manual",
+    "source": "inline (user request, 2026-12-02)",
+    "transport": "mcp__manual-review__review",
+    "continuation_tool": "mcp__manual-review__review_reply",
+    "requested_model": null,
+    "reported_model": "GPT-6.2",
+    "executor_model": "claude-fable-5-2"
+  },
+  "cwd": "/home/anhar/codes/ranger-garden-assistant"
+}

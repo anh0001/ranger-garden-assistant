@@ -324,6 +324,50 @@ def test_only_the_hand_and_place_lock_holds_an_early_set_down():
     assert decisions.wait_or_go(3.0, False, True) == core.PLACE
 
 
+# ---- under a commitment contract (handover_commitment.py) ---------------------------------
+
+
+def test_the_contracts_valid_answers_are_the_waiting_mask():
+    mask = policy.allowed_mask(frozenset({core.WAIT, policy.RECHOOSE}))
+
+    assert set(np.flatnonzero(mask)) == {policy.WAIT_ACTION, policy.RECHOOSE_ACTION}
+
+
+def test_a_contract_masks_the_answer_the_policy_prefers():
+    free = _decisions(policy.OFFER_ACTION)
+    bound = _decisions(policy.OFFER_ACTION)
+    bound.allowed = frozenset({core.WAIT, policy.RECHOOSE})
+
+    assert free.wait_or_go(0.0, True) == core.OFFER
+    assert bound.wait_or_go(0.0, True) in bound.allowed
+
+
+def test_a_repeated_answer_the_contract_no_longer_takes_is_decided_anew():
+    decisions = _decisions(policy.OFFER_ACTION)
+    decisions.allowed = frozenset({core.WAIT, core.OFFER, policy.RECHOOSE})
+    assert decisions.wait_or_go(0.0, True) == core.OFFER
+
+    decisions.allowed = frozenset({core.WAIT, policy.RECHOOSE})
+
+    assert decisions.wait_or_go(0.05, True) in decisions.allowed  # not due, yet not repeated
+
+
+def test_an_admission_masks_the_slot_the_policy_prefers():
+    person = _person(0, "left")
+    options = core.candidates(person, CFG)
+    v2 = rules_v2.RuleDecisionsV2(CFG).choose_standoff(person, options, False)
+    slot = policy.slot_of(v2, CFG)
+    decisions = policy.PolicyDecisions(CFG, _bias_weights(slot))
+
+    decisions.admit = lambda option: policy.slot_of(option, CFG) != slot
+    chosen = decisions.choose_standoff(person, options, False)
+    decisions.admit = lambda option: False
+    none = decisions.choose_standoff(person, options, False)
+
+    assert chosen is not None and policy.slot_of(chosen, CFG) != slot
+    assert none is None
+
+
 def test_policy_decisions_keep_the_rules_speed_and_route():
     decisions = policy.PolicyDecisions(CFG, policy.random_weights(0))
 

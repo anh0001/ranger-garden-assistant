@@ -328,6 +328,24 @@ reason, prefix failures by `failed_step`, retries that then delivered.
 | `repetition`, `attempt` | 0, 0 | copied into the row |
 | `occupied`, `extend_from_occupied` | `false`, `false` | Stage 1, the occupied cue (`docs/sim_handover_policy.md`): the person's hands are busy; whether the hand extends is drawn from it |
 | `policy_weights` | empty | Stage 1: a `policy.npz` replaces the rules by the learned `PolicyDecisions` (a missing or bad file fails at start) |
+| `mechanism` | `off` | Stage 4: `P-M` runs `handover_withdrawal.py` in the baseline's place and under its node name (the monitor and the withdrawal); `off` runs `handover_baseline.py` as before |
+| `m_park` | 0.0 | Stage 4: the contract's park margin (m); read with `mechanism:=P-M`, copied into the row |
+| `mpc_integration` | `retarget_while_tracking` | Stage 4: `pause_retarget_resume` requests scale 0 for 0.2 s before the withdrawal's first target |
+| `poll_script` | empty | Stage 4: JSON list of overrides of the monitor's poll, `{"field", "value", "clock", "from", "to"}` (fields `valid`, `recoverable`, `pre_free`, `pause`; clocks `delivery`, `reached`, `request`, `HAND_BACK`, `CARRY`, `BASE_BACK`; seconds on that clock, `to` may be null). Scripts a withdrawal for the gate G0 |
+
+With `mechanism:=P-M` the baseline polls the commitment contract
+(`handover_commitment.py`) every 0.05 s from the delivery answer to the release. When
+the poll is not valid it withdraws: the tool slides back along the approach
+(HAND_BACK), the arm goes to the carry pose (CARRY), the base drives back to the
+pre-standoff (BASE_BACK), and the episode ends with the outcome `withdrawn` (or
+`commit_aborted`). The events go out on `/handover_baseline/withdrawal`; the recorder
+counts them in the row and writes `episodes.withdrawal.jsonl` beside the results file
+(the events, the ground truth and the speed scales from the first event on, and the
+measures of each request). `run_handover_batch.py` takes the same four settings as
+`--mechanism`, `--m-park`, `--mpc-integration` and `--poll-script`; its set `g0` holds the
+16 scripted episodes of the gate G0 (`refine-logs/G0_PRESTATED.md`). The second
+delivery after a withdrawal, the admission and the hand-mode protocol exist in the
+kinematic simulator only (`refine-logs/EXPERIMENT_PLAN.md`, items 25 to 28).
 
 ## Starting values (`config/handover.yaml`)
 
@@ -1059,9 +1077,12 @@ default: the rules of `rule_version`, which now takes 1 to 4).
 | `src/ranger_sim/scripts/handover_safety.py` | `SafetyRules`, the hard limits node |
 | `src/ranger_sim/scripts/handover_baseline.py` | the rule baseline (a `WbmpcReachDemo`) |
 | `src/ranger_sim/scripts/handover_recorder.py` | the recorder node (`EpisodeMetrics` and the columns live in `handover_metrics.py` since Stage 1) |
-| `src/ranger_sim/scripts/handover_metrics.py` | `EpisodeMetrics`, the 50 columns, `write_row` (Stage 1, 1b; no rclpy) |
+| `src/ranger_sim/scripts/handover_metrics.py` | `EpisodeMetrics`, the 56 columns, `write_row` (Stage 1, 1b, 4; no rclpy) |
 | `src/ranger_sim/scripts/handover_rules_v3.py` | rule versions 3 and 4, `make_rules` (Stage 1) |
 | `src/ranger_sim/scripts/handover_policy.py` | the learned policy's NumPy side (`policy_weights`, Stage 1) |
+| `src/ranger_sim/scripts/handover_commitment.py` | Stage 4: the commitment contract (`valid`, the admission, the continuation's state machine; no rclpy) |
+| `src/ranger_sim/scripts/handover_withdrawal.py` | Stage 4: the baseline under the monitor (`mechanism:=P-M`) |
+| `src/ranger_sim/scripts/handover_withdrawal_log.py` | Stage 4: the recorder's log of a withdrawal (`episodes.withdrawal.jsonl`; no rclpy) |
 | `src/ranger_sim/launch/handover_baseline.launch.py`, `handover_common.py` | the launch |
 | `src/ranger_sim/config/handover.yaml` | every threshold with its source |
 | `src/ranger_sim/tools/run_handover_batch.py` | the episode sets, repetitions, retry, resume |

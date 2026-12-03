@@ -244,10 +244,10 @@ def test_a_locked_run_writes_its_label_and_run_json(tmp_path):
                 "--label", "random_lock_seed0")
 
     assert len(rows) == 3 and {r["policy"] for r in rows} == {"random_lock_seed0"}
-    assert tuple(rows[0]) == simbatch.metrics_model.COLUMNS and len(rows[0]) == 50
+    assert tuple(rows[0]) == simbatch.metrics_model.COLUMNS and len(rows[0]) == 56
     assert _run_json(tmp_path / "out") == {
         "set": "A", "decisions": f"policy:{weights}", "label": "random_lock_seed0",
-        "offer_lock": "hand", "episodes": 3,
+        "offer_lock": "hand", "mechanism": "off", "m_park": 0.0, "episodes": 3,
         "weights_sha256": hashlib.sha256(weights.read_bytes()).hexdigest()}
 
 
@@ -354,3 +354,98 @@ def test_a_held_out_row_carries_its_band_and_set(tmp_path):
     assert len(rows) == 3
     assert {(r["reaction_delay_min"], r["reaction_delay_max"], r["test_set"])
             for r in rows} == {("4.5", "6.5", "B_slow")}
+
+
+# ---- Stage 4: the turn sets and the commitment contract ---------------------------------
+# No episode of D, C or C_turn is played here: their specs are only built. The
+# contract's plumbing is played on set A.
+
+
+def test_the_turn_sets_are_selectable_with_the_contract_in_their_rows():
+    contract = simbatch.commitment.Contract("P-AM", 0.03)
+
+    plain = simbatch.select_specs("D", "rule2", only=[0, 1])
+    bound = simbatch.select_specs("D", "rule2", only=[0, 1], contract=contract)
+
+    built = simbatch.turn_sets.turn_set("D")[:2]
+    assert [spec.settings for spec in plain] == [spec.settings for spec in built]
+    assert {(s.info.test_set, s.info.mechanism, s.info.m_park) for s in plain} == {
+        ("D", "off", 0.0)}
+    assert {(s.info.mechanism, s.info.m_park) for s in bound} == {("P-AM", 0.03)}
+    assert all(s.info.turn_offset_sec == s.settings.facing_change_at for s in plain)
+    assert {"D", "C", "C_turn"} <= set(simbatch.SETS)
+
+
+def test_a_plain_run_says_the_contract_is_off(tmp_path):
+    out = tmp_path / "out"
+
+    assert simbatch.main(["--set", "A", "--decisions", "rule2", "--only", "4",
+                          "--out", str(out)]) == 0
+
+    assert {(r["mechanism"], r["m_park"], r["turn_offset_sec"]) for r in _rows(out)} == {
+        ("off", "0.0", "")}
+    run = _run_json(out)
+    assert (run["mechanism"], run["m_park"]) == ("off", 0.0)
+
+
+def test_a_mechanism_and_its_margin_reach_the_rows_and_run_json(tmp_path):
+    out = tmp_path / "out"
+
+    assert simbatch.main(["--set", "A", "--decisions", "rule2", "--only", "4", "28",
+                          "--mechanism", "P-AM", "--m-park", "0.03", "--jobs", "2",
+                          "--out", str(out)]) == 0
+
+    rows = _rows(out)
+    assert rows and {(r["mechanism"], r["m_park"]) for r in rows} == {("P-AM", "0.03")}
+    assert all(r["withdrawals"] != "" and r["refreshes"] != "" for r in rows)
+    run = _run_json(out)
+    assert (run["mechanism"], run["m_park"]) == ("P-AM", 0.03)
+
+
+def test_a_mechanism_plays_the_contracts_episode():
+    contract = simbatch.commitment.Contract("P-M", 0.03)
+    spec = simbatch.select_specs("A", "rule2", only=[4], contract=contract)[0]
+
+    row = simbatch.play(spec, "rule2", contract=contract)
+
+    expected = simbatch.contract_sim.run_episode(
+        spec, simbatch.rules_v2.RuleDecisionsV2, simbatch.CFG, contract=contract)
+    filled = {"feasible"}  # the batch's own column
+    assert {k: row[k] for k in expected if k not in filled} == {
+        k: v for k, v in expected.items() if k not in filled}
+    assert row["mechanism"] == "P-M"
+
+
+@pytest.mark.parametrize("name", ["C", "C_turn"])
+def test_a_confirmation_set_is_refused_without_its_switch(tmp_path, name):
+    out = tmp_path / "out"
+
+    with pytest.raises(SystemExit, match="confirmation set"):
+        simbatch.main(["--set", name, "--decisions", "rule2", "--only", "0",
+                       "--out", str(out)])
+
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("options, message", [
+    (["--m-park", "0.03"], "needs a --mechanism"),
+    (["--mechanism", "P-A", "--m-park", "0.05"], "must be one of"),
+])
+def test_a_bad_contract_is_refused_and_writes_nothing(tmp_path, options, message):
+    out = tmp_path / "out"
+
+    with pytest.raises(SystemExit, match=message):
+        simbatch.main(["--set", "A", "--decisions", "rule2", "--only", "4", *options,
+                       "--out", str(out)])
+
+    assert not out.exists()
+
+
+def test_a_contract_together_with_an_offer_lock_is_refused(tmp_path):
+    weights = _weights_file(tmp_path)
+
+    with pytest.raises(SystemExit, match="replaces --offer-lock"):
+        _run(tmp_path, "out", weights, "--only", "4", "--offer-lock", "hand",
+             "--label", "random_lock_seed0", "--mechanism", "P-AM")
+
+    assert not (tmp_path / "out").exists()

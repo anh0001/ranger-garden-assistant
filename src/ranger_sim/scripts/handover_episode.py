@@ -208,6 +208,9 @@ class DecisionPoint:
     base: Pose2D
     standoff: Optional[core.Standoff]  # the current standoff at a waiting point
     now: float
+    # Stage 4, set under a commitment contract only (handover_contract_episode.py).
+    admit: Optional[Callable] = None  # at a choice: Standoff -> whether it is admitted
+    allowed: Optional[frozenset] = None  # at a waiting point: the valid answers
 
 
 def script_settings(facing_yaw: float, hand_side: str = "left", hand_extends: bool = True,
@@ -418,7 +421,7 @@ class KinematicEpisode:
         robot = person_model.RobotView(self.base, self._speed, self._tcp,
                                        0.0 if self._tcp is not None else math.inf,
                                        self._detached)
-        truth = self._script.step(self.now, robot)
+        truth = self._script.step(self.now, robot, self._phase)
         distance = math.hypot(self.base[0] - truth.x, self.base[1] - truth.y)
         measured = self._injector.step(truth, self.now, distance, self._phase)
         self.truth = truth

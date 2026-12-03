@@ -1,0 +1,539 @@
+# Experiment Plan
+
+**Problem**: a learned decision layer ("governor") above an unchanged whole-body MPC delivers
+an object to a seated person better than fixed rules, but commits to a standoff and a reach
+against a snapshot of the person; when the person turns afterwards the robot ends inside the
+stop distance (13 traced rows, margins of 1 to 17 mm [kin]).
+**Method Thesis**: the governor keeps its advantage over fixed rules when its long-running
+decisions are revocable commitments: deterministic admission, continuation, withdrawal and
+abort, enforced outside the policy and above unchanged hard limits.
+**Date**: 2026-12-02
+**Source**: `refine-logs/FINAL_PROPOSAL.md` (READY, 8.65, five rounds). This plan adds no
+method, threshold or claim; it orders the proposal's steps into runs. Where it had to fill a
+gap, the item is marked **[plan]** and listed under "Open items".
+
+Tags: **[kin]** kinematic episode simulator, **[gz]** Gazebo Fortress. Simulation only. No
+real robot, no safety claim, no claim about measured human comfort. Nothing below has been run.
+
+## Claim Map
+
+| Claim | Why It Matters | Minimum Convincing Evidence | Linked Blocks |
+|-------|----------------|-----------------------------|---------------|
+| C1 (dominant) [kin]: under the contract the turning-person violations go and the learned gain stays | it is the anchored bottleneck: the two newest families fail "no more violation episodes than rule version 2" | on sets C and C_turn, opened once: `selected_method` has `stopped` and violation episodes at most rule version 2's as it is; paired `delivery_outside_70_sec` at most −2.0 s against rule version 2 as it is and under the same mechanism; success on feasible at most 0.10 below; all for the mean of five seeds and at least four of five | B1, B2, B3, B5 |
+| C2 (transfer) [gz]: the same holds where the reach is real | every [kin] margin is smaller than the 70 mm park error against Gazebo | 174 Gazebo episodes: the common conditions hold, and the two transfer statements ("the improvement transfers", "the learned advantage transfers") are each read separately | B4, gate G0 |
+| Anti-claim A1: the gain is the contract's, not the learned part's | a rule under the same contract could do as well | rule versions 2 to 4 under `selected_method`'s mechanism and margin on the same episodes; in Gazebo, rule version 2 under the contract in the same batch | B2, B4 |
+| Anti-claim A2: zero violations were bought with fewer deliveries, or on a narrowed cohort | the primary measure is paired over episodes both deciders deliver | deliveries over all episodes; `no_standoff` and `aborted` counts; paired delivery outcomes on two fixed denominators with the 0.05 qualification | B1, B5 |
+| Anti-claim A3: the hand-mode protocol alone explains it | the protocol changes every decider's mask | condition P0 (protocol only) against P-A, P-M, P-AM with the identical protocol and margin | B2 |
+
+No supporting claim. No third claim.
+
+## Paper Storyline
+
+- **Main paper must prove:** C1 on C and C_turn (B1); the attribution of the effect to
+  admission, monitor and learned part (B2); that the smallest mechanism and no retraining were
+  tried first (B3); the Gazebo transfer with its separate statements (B4); G0 as the
+  implementability evidence for the withdrawal.
+- **Appendix can support:** the margin ablation on D including ineligible margins; the 13
+  traced rows replayed; the kinematic withdrawal calibration (8 fitted, 4 checked); per-seed
+  tables; held-out reaction delays and the held-out timing law in full; the difference between
+  the simulators per condition group.
+- **Experiments intentionally cut:** the sofa (after both claims, user decision 5); a learned
+  speed scale; an intent predictor or recurrent policy; reward terms for violations or
+  withdrawals; any real-robot or user-study run; a contract of admission plus ABORT only (a
+  different method, needs a revised proposal if G0 fails).
+- **Frontier necessity block:** skipped on purpose. The proposal is intentionally
+  non-frontier (MaskablePPO with an MLP [64, 64]; the reviewer judged a VLM, LLM, diffusion
+  policy or intent predictor unnecessary in every round). Nothing is claimed about it.
+
+## Experiment Blocks
+
+### Block 1: Main anchor result (confirmation on C and C_turn) [kin]
+- **Claim tested:** C1; anti-claim A2.
+- **Why this block exists:** sets A and B have been used five times; the anchored success
+  condition asks for sets never used before.
+- **Dataset / split / task:** set C (1000 episodes of the training distribution with the
+  exogenous turn) and set C_turn (1000 episodes, each with a turn). Opened once, after the
+  freeze, for the frozen `selected_method` record and its pre-stated comparison set (Block
+  2's ablations and rules run in the same opening). No rerun for numbers (the simulator is deterministic; a
+  run is repeated only if it crashed or was started with a wrong option).
+- **Compared systems:** rule version 2 as it is (locked reference); `selected_method`, all
+  five seeds.
+- **Metrics:** decisive: `stopped` episodes, stop-distance violation episodes, paired
+  `delivery_outside_70_sec`, success on feasible episodes. Secondary: deliveries over all
+  episodes; paired delivery outcomes (both / only policy / only rule / neither) on all feasible
+  and on hand-extends feasible; withdrawals, aborts, refreshes per episode.
+- **Setup details:** weights, mechanism, margin, `mpc_integration` and Gazebo seed come from
+  the frozen `selected_method` record; five seeds (the proposal's, not this skill's default of
+  three); readings and metric code checksummed before the sets are opened.
+- **Success criterion:** the family pass rule, unchanged, on C and on C_turn separately: mean
+  over five seeds and at least four of five; `stopped` and violation episodes at most rule
+  version 2's; paired primary at most −2.0 s against rule version 2 as it is and under the
+  contract; success on feasible at most 0.10 below rule version 2's.
+- **Failure interpretation:** a fail on C_turn only: the contract does not cover the turn it
+  was built for. A fail on C only: the contract costs too much when nobody turns. "Only the
+  rule" exceeding "only the policy" by more than 0.05: the primary difference is reported as a
+  difference on a cohort the policy narrowed, not as a gain.
+- **Table / figure target:** Table 1 (main), one row block per set.
+- **Priority:** MUST-RUN
+
+### Block 2: Novelty isolation (four mechanism conditions, rules under the same contract) [kin]
+- **Claim tested:** C1; anti-claims A1 and A3.
+- **Why this block exists:** the contribution is the contract and the matched comparisons that
+  attribute its effect; without them the gain could be the mask's or the rule's.
+- **Dataset / split / task:** C and C_turn (same opening as Block 1); the same grid on D
+  during development.
+- **Compared systems:** the selected weights in P0 (hand-mode protocol only), P-A
+  (admission), P-M (monitor), P-AM (both), identical protocol and selected margin; rule
+  versions 2 to 4 under `selected_method`'s mechanism and margin. One of P-A, P-M, P-AM is
+  the confirmatory method, the other three conditions are ablations.
+- **Metrics:** as Block 1, per condition.
+- **Setup details:** one module (`handover_commitment.py`) shared by both simulators'
+  deciders, so every decider runs the same predicate.
+- **Success criterion:** P0 above rule version 2's violation episodes and `selected_method`
+  at or under them; paired gain beyond −2.0 s against every rule version under the same
+  mechanism.
+- **Failure interpretation:** P0 already passes: the protocol was sufficient and the contract
+  is not shown to be needed. Rules under the contract match the policy: the learned part did
+  not add to the contract. The 6 stale-standoff rows and 7 reach rows are a diagnostic
+  hypothesis for P-A against P-M and need not split that way.
+- **Table / figure target:** Table 2 (mechanism conditions × metrics), Figure 2 (outcome mix
+  per condition).
+- **Priority:** MUST-RUN
+
+### Block 3: Simplicity check (smaller mechanism, frozen weights first, margin) [kin]
+- **Claim tested:** C1, in its smallest sufficient form.
+- **Why this block exists:** the paper's most interesting outcome is that frozen weights keep
+  their advantage with no further learning; the selection must be pre-stated to be believed.
+- **Dataset / split / task:** set D (500 new episodes with the exogenous turn, half with a
+  turn). Development only; nothing on D is a confirmatory number.
+- **Compared systems:** frozen `stage1` and `stage1b` (five seeds each) in P0, P-A, P-M,
+  P-AM at `m_park` 0, 0.03, 0.07 m; rule versions 2 to 4 as they are and under each
+  mechanism; `stage4_contract` (seeds 0 to 4, 300000 steps, Stage 1b's recipe, contract in
+  the environment) **only if no frozen family passes**.
+- **Metrics:** the family pass rule's four quantities; deliveries over all episodes;
+  withdrawals in episodes without a turn (noise check).
+- **Setup details:** margin eligibility for a mechanism containing the monitor:
+  `m_park >= dc_G0_max + 0.02 m`; admission alone keeps all three margins; ineligible margins
+  are still run and reported as ablations. Margin rule: the smallest eligible passing
+  `m_park`. Tie-break between passing families: higher success on feasible, then more
+  negative paired primary. Smaller mechanism: if P-A or P-M passes and is not worse than
+  P-AM by 2 s on the primary, 0.10 on success, 0.05 on deliveries over all episodes, the
+  smaller one is the method.
+- **Success criterion:** at least one (family, mechanism, eligible margin) passes; the result
+  is one `selected_method` record.
+- **Failure interpretation:** no frozen family passes: retraining is needed (the branch is
+  taken). Neither frozen nor retrained passes: the work stops before C and C_turn are opened,
+  and that is the result.
+- **Table / figure target:** Table 3 (selection on D); appendix table of all margins.
+- **Priority:** MUST-RUN
+
+### Block 4: Transfer to Gazebo [gz]
+- **Claim tested:** C2; anti-claim A1 where the reach is real.
+- **Why this block exists:** the kinematic MPC is a duration and a park pose; clearance
+  numbers near 0.15 m are not reliable to the millimetre.
+- **Dataset / split / task:** the 34 dining-chair conditions once (3 deciders, 102 episodes)
+  and 8 turn conditions (32, 33 and six exogenous turn times) three times (72 episodes): 174
+  episodes.
+- **Compared systems:** rule version 2 as it is; rule version 2 under `selected_method`'s
+  mechanism and margin; `selected_method` with the weights of seed 0 (fixed in advance).
+- **Metrics:** hard-limit columns; `stopped` and violation episodes; success on the fixed
+  feasible set; delivery counts and paired delivery outcomes; paired primary difference;
+  withdrawals requested and completed and the smallest clearance during a withdrawal (monitor
+  mechanisms); the [kin] to [gz] difference per condition group on the same conditions and
+  seed.
+- **Setup details:** `mpc_integration` is the route that passed G0; Gazebo seed 0.
+- **Success criterion:** judged separately. *Common conditions:* every hard-limit column 0;
+  `stopped` and violation episodes at most rule version 2's as it is; success on feasible at
+  most 0.10 below. *"The improvement transfers":* common conditions, and the paired primary
+  against rule version 2 as it is is negative and at least half of the [kin] difference ("in
+  full" at −2.0 s). *"The learned advantage transfers":* common conditions, and the paired
+  primary against rule version 2 under the same mechanism and margin is negative ("in full"
+  at −2.0 s). *Monitor exercised* (P-M or P-AM only): one of "autonomous recovery shown",
+  "invalidation shown, recovery not shown", "not exercised; G0 remains the only evidence".
+- **Failure interpretation:** first statement holds, second does not: in Gazebo the learned
+  part did not add to the contract. "The contract helped" only if rule version 2 under the
+  contract also beats rule version 2 as it is in this batch. A requested withdrawal that ends
+  in a hard-layer stop fails the common conditions.
+- **Table / figure target:** Table 4 (transfer), Figure 3 (a withdrawal in Gazebo:
+  clearance against time), Figure 4 ([kin] against [gz] per condition group).
+- **Priority:** MUST-RUN
+
+### Block 5: Failure analysis and diagnostics [kin]
+- **Claim tested:** the limits of C1; anti-claim A2.
+- **Why this block exists:** to say what the method still misses and to catch a policy that
+  exploits the timing law.
+- **Dataset / split / task:** the 13 traced rows (development cases); D without a turn; the
+  held-out reaction delays (bands [0.0, 0.4], [4.5, 6.5], [6.0, 8.0] s); the held-out timing
+  law (the old trigger, 1.0 s after the robot first stood still nearby).
+- **Compared systems:** `selected_method` and rule version 2 as it is.
+- **Metrics:** violation episodes and outcome per traced row; withdrawals in no-turn
+  episodes; the family pass rule's quantities on each held-out set; outcome mix (`no_standoff`,
+  `aborted`, `timeout`, `stopped`).
+- **Success criterion [plan]:** the proposal sets no pass rule for these diagnostics; the
+  readings are to be written in the pre-stated record before the runs. Proposed: violating
+  ticks per traced row under the contract; the count of withdrawals in episodes without a
+  turn; Stage 2's "robust / not robust" reading on each held-out set.
+- **Failure interpretation:** withdrawals without a turn: noise fires the predicate. A fail on
+  the held-out timing law: the policy used the timing law (see Open item 6 on what this set
+  can show for frozen weights). Nothing is repaired after C is opened. Whether a held-out
+  delay failure fails the paper's success condition (d) is Open item 7.
+- **Table / figure target:** Table 5 (held-out), appendix table of the 13 rows, Figure 1
+  (one traced row before and under the contract).
+- **Priority:** MUST-RUN (13 rows, no-turn check, held-out sets); figures NICE-TO-HAVE
+
+## Run Order and Milestones
+
+Each milestone begins by writing its readings to `~/.ros/handover_results/stage4/prestated.md`
+and checksumming them, as in Stages 2b and 3. **[plan]**: the directory name `stage4`.
+
+| Milestone | Goal | Runs | Decision Gate | Cost | Risk |
+|-----------|------|------|---------------|------|------|
+| M0 Sanity (build) | `handover_commitment.py` and tests; exogenous turn; generators for D, C, C_turn; mechanism, margin and set options on both batch tools; a Gazebo scripted-withdrawal driver (trigger time, start from a governor pause, cancel per leg); a parametrised kinematic withdrawal with its fit-and-check tool; a tables tool for the family pass rule and margin eligibility; paired-outcome metric; G0 logging (`c_request`, `c_min`, hand-back latency, scale reaching the MPC) | unit tests; with the contract off, set B rows on disk reproduce exactly **[plan]** | tests green and rows identical; else fix before any gated run | 2 days, CPU | the new mask changes old behaviour silently; the identity check catches it |
+| M1 G0 [gz] | is the withdrawal implementable above the unchanged MPC | 12 scripted withdrawals (early, middle, late; conditions 32, 33, two static; two from a governor pause) + 4 interruption checks; retarget-while-tracking first, pause-retarget-resume second | all four acceptance conditions in 12 of 12 for one route, and all four interruption checks. **Fail: stop; the method as proposed is not implementable; user decision 6** | 16 episodes, about 1 h (more if both routes are tried) | the MPC does not retarget during a reach; the carry motion cannot be cancelled |
+| M2 Calibration [kin] | the kinematic withdrawal matches G0 | fit on 8 G0 episodes, check on 4 | completion 4 of 4; latency within 0.25 s; duration within max(20 %, 1.0 s); smallest clearance within 0.03 m. **Fail: no kinematic claim until corrected** | minutes | four episodes are an engineering check, not an error bound |
+| M3 Traced rows [kin] | the contract acts on the known cases | the 13 (seed, episode) rows replayed under P-A, P-M, P-AM at each of the three margins | development only; no gate | minutes | which weights (see Open items 1) |
+| M4 Development on D [kin] | choose family, mechanism, margin | rules 2 to 4 as they are first (baseline stage); then about 130 runs of 500 episodes (2 families × 5 seeds × (P0 + 3 mechanisms × 3 margins), rules 2 to 4 under each); conditional: train `stage4_contract`, 5 seeds | the family pass rule. No frozen family passes: retrain. **Nothing passes: stop before C is opened** | minutes per run; about 80 min CPU if retraining | no eligible margin leaves enough valid standoffs at the dining chair; frozen weights off-distribution under the protocol |
+| M5 Freeze | one `selected_method` record, checksummed with constants, metric code and readings | none | the record exists and its checksum is written before M6 | under 1 h | selection after seeing C: prevented by order |
+| M6 Confirmation [kin] | C1 | C and C_turn once: rule 2 as it is, rules 2 to 4 under the mechanism, selected weights × 5 seeds × 4 conditions (48 runs of 1000); held-out delays and timing law | the family pass rule on each set; the result is reported whatever it is | half a day | a fail here is final for this proposal |
+| M7 Transfer [gz] | C2 | 174 episodes, 3 deciders | the common conditions and the two statements, read separately | about 12 h, unattended, with `--resume` | a Gazebo batch stalls; the monitor is never exercised |
+| M8 Polish | figures, appendix tables, citations | no new confirmatory run | none | 2 to 3 days with the analysis | none blocking |
+
+**Must-run:** M0 to M7. **Nice-to-have:** M8's qualitative figures; the sofa (cut until both
+claims are read, user decision 5).
+
+## Compute and Data Budget
+
+- **Total estimated GPU-hours:** 0. Training is CPU-only and conditional (about 80 minutes,
+  five seeds side by side).
+- **Gazebo wall-clock:** about 1 h (G0, 16 episodes) + about 12 h (transfer, 174 episodes),
+  at about 4 minutes per episode.
+- **Kinematic runs:** minutes each; about 130 on D, 48 on C and C_turn, plus the held-out sets.
+- **Data preparation needs:** generators and fixed seeds for D, C, C_turn; the exogenous turn
+  (`t_turn` = scripted end of AWAY + U(0, 40 s), drawn once per episode before it starts);
+  six exogenous turn times for the Gazebo turn conditions, fixed before M7.
+- **Human evaluation needs:** none.
+- **Biggest bottleneck:** G0. Calendar: 2 days code, 1 day G0 and calibration, 1 to 2 days
+  development and freeze, half a day confirmation, 2 to 3 days transfer and analysis.
+
+## Risks and Mitigations
+
+- **G0 fails.** No automatic fallback: the method stops and the next step is the user's.
+- **`dc_G0_max` above 0.05 m.** G0 has failed by its own clearance-loss acceptance; same as
+  above.
+- **No eligible margin leaves enough valid standoffs.** Seen on D as `no_standoff` and fewer
+  deliveries; ineligible margins are run and reported so the cost of the margin is visible.
+- **Frozen weights fail under a protocol they were not trained with.** The conditional
+  `stage4_contract` branch; the paper then says retraining was needed.
+- **Noise fires withdrawals.** Counted on D's no-turn half before the freeze.
+- **The kinematic withdrawal is wrong.** M2's check, and M7's per-group difference.
+- **The monitor is never exercised in Gazebo.** Reported as such; G0 stays the only evidence
+  for the withdrawal.
+- **Test-set leakage.** C and C_turn specs may be generated in M0, but no decider is run on
+  them before the freeze; the tracker has one row per set and no rerun row.
+
+## Open items found while planning (not settled here)
+
+1. **Weights for the 13 traced rows.** The trace is of `stage3_lockplace` (trained with the
+   offer lock); the proposal's candidate families are `stage1`, `stage1b` and, conditionally,
+   `stage4_contract`. Recommended **[plan]**: replay the 13 rows with the `stage3_lockplace`
+   weights as a test of the mechanism, and the same five episode specs (89, 240, 286, 562,
+   612) with the candidate families. Also to confirm: `stage3_lockplace` is deliberately not
+   a candidate family.
+2. **Held-out reaction delays for the confirmation.** `B_fast`, `B_slow`, `B_slow_limit` are
+   built on the used set B. Recommended **[plan]**: the same three bands applied to C's
+   specs, pre-stated with C.
+3. **Seeds and sizes not in the proposal:** the generator seeds of D, C, C_turn (settled on
+   2026-12-03, item 10). Still open: the six Gazebo turn times; the size of the
+   held-out timing-law set.
+4. **The proposal's six user decisions.** Settled by the user on 2026-12-02: the turn is
+   handled in the decision layer (the commitment contract), and the hand-mode protocol
+   replaces the offer rule. Still open: the family chosen on D; the speed scale out of the
+   policy; the sofa after the two claims; what to do if G0 fails.
+5. **Citations** named by the reviewer are unverified; `/novelty-check` or `/citation-audit`
+   before any paper text.
+6. **What the held-out timing law can show.** The old trigger (1.0 s after the robot first
+   stood still nearby) appears to be the law the existing sets and trainings used
+   (`docs/sim_handover_policy.md`, Stage 2b's limits). Confirmed in the code on 2026-12-02
+   (`handover_person.py`, `facing_change_delay`; `handover_env.sample_spec`). It
+   is in-distribution for frozen `stage1` and `stage1b` weights, and for them the new
+   exogenous law is the unseen one; "the policy exploits the timing law" is then a test of
+   `stage4_contract` only.
+7. **Success condition (d) has no pass rule.** The anchor asks that the governor "stays
+   robust on reaction delays it was not trained on"; the proposal gives the held-out sets as
+   metrics without a threshold. To be pre-stated before M6: either Stage 2's "robust" reading
+   as a condition of C1, or a reported limit.
+8. **P0 passing on D is undefined.** `selected_method.mechanism` allows P-A, P-M or P-AM. If
+   the hand-mode protocol alone meets the family pass rule, the smaller-mechanism rule does
+   not say whether P0 becomes the method. To be decided before any run on D.
+9. **G0's splits.** Which 8 of the 12 G0 episodes are fitted and which 4 checked, and which
+   two start from a governor pause, are not in the proposal; they go in the pre-stated record
+   before G0 runs.
+
+## M0 status and items found while building (2026-12-02)
+
+Built and tested [kin] (nothing committed; no episode of C, C_turn or the present D was
+played, see item 10):
+`handover_commitment.py` (the record, `valid`, the protocol, the continuation state machine),
+`handover_contract_episode.py` (the kinematic episode under a contract),
+`handover_turn_sets.py` (D, C, C_turn), the exogenous turn in `handover_person.py`, six row
+columns (`mechanism`, `m_park`, `turn_offset_sec`, `withdrawals`, `withdrawals_returned`,
+`refreshes`), and `--mechanism`, `--m-park`, `--open-confirmation` and the sets D, C, C_turn
+on `run_handover_sim_batch.py`. Identity check (R004): with the contract off, set B's 1000
+rows for rule 2 and for `stage1b_seed0` equal the rows on disk on all 50 earlier columns.
+
+Built on 2026-12-03 (items 25 to 28): the Gazebo scripted-withdrawal driver
+(`handover_withdrawal.py`), the G0 logging (`handover_withdrawal_log.py`, fed by the
+recorder), and `--mechanism`, `--m-park`, `--mpc-integration`, `--poll-script` on
+`run_handover_batch.py`.
+
+Not built yet: the kinematic withdrawal fit tool (R005b), the tables tool and the
+paired-outcome metric (R005d, part of R003), the training environment under the contract,
+the held-out timing-law set, and on the Gazebo side the admission, the protocol and the
+forced refresh after a return (item 25).
+
+Choices the proposal did not fix, made in the code, each **[plan]** and open to change
+before the pre-stated record:
+
+10. **Seeds of the sets (approved by the user on 2026-12-03, pinned in a unit test):** D `random.Random(20261206)`, persons 8000000 + j;
+    C 20261204, persons 6000000 + j; C_turn 20261205, persons 7000000 + j. D's first
+    proposal (20261203, persons 5000000 + j) is spent: an early version of the batch tool's
+    unit tests played its episodes 0 and 1 with the contract off, 0 to 3 under P-AM and 0
+    under P-M (rule 2, m_park 0.03), twice, and one value of a row was printed. The tests now
+    play set A only, and D was given a new seed before any use. The turn's draws
+    (size, offset, one reserved) come from a stream of their own,
+    `random.Random("turn:<set>:<seed>")`, so the other draws are `sample_spec`'s, value for
+    value. D turns on its even indices; C keeps the distribution's own share (0.15).
+11. **The abort's outcome is named `commit_aborted`**: `aborted` is taken by the recorder
+    (a row without an outcome).
+12. **A rule under the contract is coerced**: an answer that is not valid becomes the
+    refresh if one is valid, else WAIT. A policy needs no coercion (its mask is the
+    contract's; tested).
+13. **A returned withdrawal with no refresh left ends `commit_aborted`.**
+14. **A hard stop defers the monitor** (the proposal's first row); in the kinematic
+    simulator a stop is a held tick, so a persisting stop ends `stopped` as before.
+15. **Waiting has no upper bound under the protocol** in most rows: a decider may wait to
+    the 180 s limit and fail there.
+16. **The park pose of a commitment is a prediction** from the simulator's reach constants
+    (`park_reach_offer_m`); a standoff's admission uses the offer's park pose unless a
+    set-down is needed.
+17. **Feasibility uses the facing after the turn**, also where the episode ends before the
+    turn comes.
+18. **"The end of AWAY" is the phase edge**, the same tick for rules 2 to 4 and the policies
+    (tested); rule 1 was not checked.
+19. **The row's `rechoices` includes the refreshes** (it counts every new transit), so it is
+    not comparable between mechanisms; `rechoices - refreshes` is the decider's own count.
+
+Behaviours seen in synthetic episodes (not a result on any set), to be weighed before the
+readings are pre-stated. The sweep: rule 2, the nominal scene, one person seed, facing 0, 30,
+45, 60, 90, -30 deg, change of +-40 or +-60 deg, offset 0 to 38 s in steps of 2 s (480
+episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
+
+20. **A stop before any delivery answer is outside every mechanism.** 19 of the 480 rows end
+    `stopped` with a stop-distance violation, the same 19 under off, P-M and P-AM: all are
+    facing -30 deg turning by -60 deg (offsets 2 to 38 s), and in none of them was OFFER or
+    PLACE ever answered, so no reach was committed. Only the offset-2 row was traced: its
+    stop comes during the drive to the pre-standoff. The other 18 are not traced (the drive
+    or the wait). The proposal does not monitor the transit, and admission acts only at a
+    decision, so such rows count against C1's `stopped` and violation conditions whatever
+    the mechanism.
+21. **In this sweep the monitor only cost.** With the contract off no row stopped during a
+    reach, so there was nothing for the monitor to prevent on this grid: the turn must fall
+    inside the reach (a few seconds) to matter, as in the unit test's case (facing 0, -40 deg
+    2 s into the reach: off, P0 and P-A end `stopped` with a violation, P-M and P-AM withdraw
+    and hand over). Against that, of the 453 rows that hand over with the contract off, 19
+    were withdrawn and delivered after a refresh, and 3 ended `commit_aborted`, under P-M
+    and under P-AM alike. The 3 aborts are all the row "not valid, not recoverable": the
+    base stands at 0.157 to 0.161 m from the turned person, above the stop distance and
+    below stop_distance + m_park (0.18 m), so no withdrawal may start; the reach pauses for
+    5 s and aborts (one in the OFFER phase, two in the tick after the delivery answer, with
+    the phase still WAIT). These are the costs C1's success and delivery-time thresholds are
+    meant to bound; whether "not recoverable" should instead back the base off is a design
+    question for the proposal, not settled here.
+
+22. **Item 21's design question is settled (2026-12-03, the user: "boleh mundur").**
+    `recoverable` no longer asks `m_park` at the base, only the stop distance and a free
+    pre-standoff (the amendment at the end of `FINAL_PROPOSAL.md`). The same sweep after the
+    change: the 3 former aborts hand over after a withdrawal and a refresh, without a
+    violation (clearance during the withdrawal 0.157 to 0.161 m, constant until BASE_BACK
+    moves the base; 36 s, 37 s and 29 s longer than with the contract off). Now 22 of the 453
+    plain handovers are withdrawn under P-M and under P-AM, none aborts, none gains a
+    violation; the withdrawn handovers take 15 to 37 s longer (mean 27 s) than the plain
+    ones. The 19 `stopped` rows of item 20 are unchanged. Consequences:
+    - `m_park` now enters `valid` only, so in Block 3's margin comparison a larger margin
+      means more withdrawals, never more aborts from the band.
+    - `commit_aborted` remains for two timed-out withdrawals, a blocked pre-standoff, and a
+      return with no refresh left (unit tests).
+    - **For R006, settled on 2026-12-03 (the user, "Opsi A"):** a withdrawal that starts
+      inside the band is a kinematic claim only. G0 keeps `d_stop` + 0.02 m as written for
+      its scripted withdrawals (none starts inside the band), no Gazebo episode is added,
+      and C2 does not cover the case; the limit is stated with the results.
+23. **The 19 `stopped` rows of item 20, traced (2026-12-03, contract off).** All 19 violate
+    in the TRANSIT phase, before any wait point (the drive to the pre-standoff; for this
+    facing the drive lasts about 30 s after AWAY). For offsets 2 to 28 s the turn comes
+    first and the violation 2 to 29 s later, at 74 to 76 s, the base moving at 0.07 m/s on
+    the route planned for the old facing; for offsets 30 to 38 s the violation comes at the
+    turn itself, the base already near. The offset-0 row ends `failed`, not `stopped`. So a
+    check of the standoff during the transit could act on the first 14 rows and not on the
+    last 5; the proposal does not monitor the transit, and this stays outside the contract
+    (the anti-claim: the contract does not handle a turn before a delivery answer).
+    **Settled on 2026-12-03 (the user): the transit is not monitored.** The proposal stands;
+    the 14 rows with 2 to 29 s between the turn and the violation are reported as a limit,
+    with these numbers.
+24. **How wide the monitor's window is (synthetic, 2026-12-03).** Rule 2, the same six
+    facings and four changes, the turn at -2 to +12 s around rule 2's delivery answer in
+    steps of 0.25 s (1368 episodes per condition; a grid centred on the reach, so its shares
+    say nothing about D). With the contract off 168 rows end `stopped` with a violation;
+    P-M at m_park 0 and 0.03 and P-AM at 0.03 all give the same rows: 141 of the 168 hand
+    over after one withdrawal without a violation, 27 are unchanged. The saved rows are four
+    of the 24 (facing, change) pairs, over 7 to 11 s of offsets each: (-30, -40), (0, -60),
+    (0, -40), (30, -60). The cost in the same grid: 172 rows that hand over cleanly with the
+    contract off are withdrawn and still hand over, 26.6 s later on average (37 s at most),
+    and 49 rows that fail either way spend a withdrawal. The margin made no difference on
+    this grid, and the admission none (the turn comes after the answer).
+
+25. **The Gazebo driver (R005a, 2026-12-03).** `handover_withdrawal.py` is the baseline
+    with the monitor: it polls `handover_commitment.step` every 0.05 s from the delivery
+    answer to the release (the reach and the wait for the take), and after a request it
+    runs the legs itself. `mechanism:=off` launches `handover_baseline.py` unchanged; `P-M`
+    launches the driver under the baseline's node name. Choices **[plan]**:
+    - Only `off` and `P-M` exist in Gazebo. The admission and the protocol (P0, P-A, P-AM)
+      are not built there, and after RETURNED the episode ends with the outcome
+      `withdrawn` (the base drives away): the forced refresh and the second delivery are
+      kinematic only so far. B4 needs them before the transfer runs; G0 does not.
+    - `poll_script` (JSON) overrides fields of the poll (`valid`, `recoverable`,
+      `pre_free`, `pause`) between two times on a clock (`delivery`, `reached` (the
+      reach ended and the wait for the take began), `request`, or a leg's). This is how G0 scripts a request early, in the middle or late, a start from
+      a governor pause, and a cancel per leg. The measured poll is used where no override
+      holds.
+    - HAND_BACK is the driver's own slide from the measured tool, back along the approach,
+      and it ends on the measured tool being within 0.02 m of the slide's end, not on the
+      MPC's REACHED. 0.02 m is above the handover launch's MPC position tolerance
+      (0.015 m); the first value, 0.01 m, was below it and would never have ended the leg.
+    - The slide is at most as long as the reach has advanced since the delivery answer
+      (and at most the retreat distance, 0.15 m): an early request does not ask for a
+      pose behind the reach's start.
+    - CARRY (controller switch, base owner, carry pose) is not interrupted; a cancel
+      during it takes effect at its end. HAND_BACK and BASE_BACK are polled every cycle.
+    - A hard-layer stop is left to the hard layer: the poll reports it and the state
+      machine does not request.
+26. **The G0 log (R005, 2026-12-03).** The driver publishes its events on
+    `/handover_baseline/withdrawal`; the recorder counts `request` and `returned` into
+    the row (`withdrawals`, `withdrawals_returned`) and writes
+    `episodes.withdrawal.jsonl` beside the results file, one line per episode with an
+    event: the events, and from the first event on one sample per recorder tick (ground
+    truth footprint clearance, the tool's planar distance to the person, the tool, the
+    base speed, the MPC state), plus one entry of measures per request (`c_request_m`,
+    `c_min_m`, `tool_request_m`, `tool_min_m`, `hand_back_latency_sec` at a 0.01 m
+    threshold, `paused_latency_sec`, the duration of each leg). The CSV keeps its 56
+    columns. The measures are a convenience: R006 fixes which clearance, which threshold
+    and which times count, and the samples allow any of them to be recomputed.
+    Each sample also has the scale three times: as the baseline requests it
+    (`/handover_safety/scale_request`), as `handover_safety` sends it to the MPC
+    (`/whole_body_mpc/speed_scale`), and `handover_safety`'s reason when it lowers it. The
+    first dry episode did not log them (found in review); the second does.
+27. **The dry Gazebo episode (2026-12-03).** One episode, condition 12 of the baseline
+    set (facing 30 deg, right hand, delay 0.5 to 1 s), rule 2, `P-M`,
+    retarget-while-tracking, the request scripted 3 s into the delivery. Data in
+    `~/.ros/handover_results/stage4_dry_run1_no_scale` (attempt 0 is a bringup failure,
+    attempt 1 the episode); a second run of the same episode, with the scales logged, in
+    `~/.ros/handover_results/stage4_dry`. Both ran on uncommitted code. The numbers below
+    are the first run's; the second's are within 0.1 s and 1 mm of them except the
+    footprint clearance (0.674 m to 0.670 m), and its scale at the MPC was never more than
+    0.003 above the request of the same sample during the withdrawal. **Condition 12 is not a G0 condition and this episode is not part of the
+    calibration fit or check.** What it showed, as one episode and no more:
+    - the request came while the MPC was TRACKING and the withdrawal started without a
+      pause; the legs took 4.9 s (HAND_BACK), 2.5 s (CARRY) and 3.5 s (BASE_BACK), 10.9 s
+      from the request to RETURNED; outcome `withdrawn`, no hard-layer stop, the four
+      violation columns 0;
+    - the tool was 0.633 m from the person at the request and 0.621 m at its closest
+      afterwards: it went on by about 12 mm before it turned back, and it was 10 mm
+      further than at the request 0.7 s after it;
+    - the footprint clearance went from 0.680 m to 0.675 m at its smallest (the base was
+      still moving at 0.04 m/s at the request);
+    - during the slide the MPC alternated between TRACKING and REACHED about twice a
+      second (the target moves 1.5 mm per 0.05 s against a 15 mm tolerance); the tool
+      followed all the same.
+    It says nothing about a late request (the MPC already REACHED and holding), a start
+    from a pause, a cancel, or a person close enough for the hard layer to act during the
+    withdrawal. Those are G0's.
+28. **For R006 to settle (from items 25 to 27).** (a) Whether "first motion away" is the
+    tool's distance to the person growing by a threshold, and which threshold; the tool
+    overshot by 12 mm in the dry episode, so "clearance not below the request's" needs its
+    0.05 m allowance on the tool as well as on the footprint, or a statement that it is
+    the footprint only. (b) Early, middle and late as times on the delivery clock: the dry
+    reach was still TRACKING at 3 s, and "late" must be after REACHED, so the times depend
+    on the condition's reach duration and should be given per condition or as "x s after
+    REACHED". (c) The two static conditions: any of 0 to 31 with an extended hand, except
+    12. (d) What is counted as complete: RETURNED, as logged.
+    **Drafted on 2026-12-03 in `refine-logs/G0_PRESTATED.md`** (checksum beside it),
+    waiting for the user's approval: conditions 32, 33, 20, 24 and 0 for the interruption
+    checks; early 1.0 s and middle 3.0 s after the delivery answer, late 0.3 s after the
+    reach ended; the 8 / 4 split; the acceptance in terms of the log; and four points where
+    the built driver differs from the proposal's text. The episodes are the set `g0` of
+    `run_handover_batch.py`. No G0 episode has been run.
+    **Approved by the user on 2026-12-03** after the dry episodes of item 29, with one
+    addition decided before any G0 episode: a failure on the latency alone is reported as
+    a failed G0, stops the work and goes to the user; it does not start R008 and nothing is
+    tuned or re-run before the user's decision. Any other failure stops the method as the
+    proposal says. This settles open item 6 for the latency-only case.
+
+29. **Three more dry episodes before G0, and their rule (the user, 2026-12-03; written
+    before they run).** Of G0's 16 episodes only one code path has run in Gazebo (a middle
+    request, no pause). Three dry episodes on condition 12 (already spent, not a G0
+    condition) run the others once: (a) an early request, 1.0 s after the delivery answer;
+    (b) a late request from a governor pause: the pause from the end of the reach, the
+    request 0.3 s after it; (c) a cancel in HAND_BACK: G0's own script of episode 12
+    (request at 3.0 s, hold 1.0 to 3.0 s on HAND_BACK's clock). Rule, fixed now:
+    - only a bug may be fixed after them (the code does not do what `G0_PRESTATED.md` and
+      the proposal say it does); a fix is listed here with the episode that showed it;
+    - G0's criteria, its trigger times, its conditions, its split and its scripts are not
+      changed because of what these episodes show;
+    - if the early request misses the 1.0 s latency because of the hand-back cap (or
+      anything else that is a design choice, not a bug), nothing is changed: it goes to the
+      user as a decision before G0;
+    - the three episodes are not G0 data and are in neither the fit nor the check; their
+      numbers are reported whatever they are.
+    Data: `~/.ros/handover_results/stage4_dry2/<name>`.
+    **Results (2026-12-03, condition 12, uncommitted code; not G0 data).** All ended
+    `withdrawn` with no hard-layer stop and the four violation columns 0.
+
+    | Episode | MPC at the request | Latency (10 mm) | Request to RETURNED | Tool went on by | Footprint clearance, request to smallest |
+    |---|---|---|---|---|---|
+    | early (1.0 s) | TRACKING | 0.56 s | 8.6 s | 10 mm | 0.763 to 0.758 m |
+    | early, repeated after the fix below | TRACKING | 0.80 s | 9.3 s | 19 mm | 0.754 to 0.743 m |
+    | late (0.3 s after the reach), from a pause | REACHED, scale 0 | 0.85 s | 11.0 s | 0 mm | 0.595 to 0.595 m |
+    | cancel in HAND_BACK, first request | TRACKING | 0.86 s | cancelled after 1.04 s | 16 mm | 0.672 to 0.665 m |
+    | the same, second request | held at scale 0 | 0.89 s | 10.4 s | 0 mm | 0.665 to 0.665 m |
+
+    - The hand-back cap did not empty HAND_BACK at 1.0 s: it lasted 4.5 s and 4.9 s. The
+      early latency met 1.0 s both times, but the same script gave 0.56 s and 0.80 s.
+    - Late request: the MPC took the slide's targets after REACHED. From the pause: the
+      scale at the MPC was 0 at the request and the requested scale was back above 0
+      within 0.15 s of the first leg's start.
+    - Cancel: 0.5 s after the cancel the tool did not move (0.0 mm) and the base stood
+      still until the second request, which came when the hold ended; the withdrawal then
+      completed. The row counts 2 withdrawals, 1 returned. Attempt 0 of this episode failed
+      at "attach object" (the pick, before the delivery) and was retried by the batch tool.
+    - Not run in Gazebo: a cancel in BASE_BACK, a cancel asked during CARRY, a recovery
+      late in ABORT_WAIT, a middle request from a pause, and the route
+      `pause_retarget_resume`.
+    - **One bug, fixed (the rule's first point), shown by the first early episode.** The
+      log began at the request, so G0's scale check ("the largest requested scale of the
+      0.2 s before") had nothing to look back on for the first samples and read 0.0034
+      above 0.001 there. The log now keeps the 1.0 s of samples before the first event
+      (`PRE_ROLL_SEC`); the repeated early episode has 20 such samples and reads 0.0. No
+      criterion, trigger time, condition, split or script of G0 was changed, and
+      `G0_PRESTATED.md` keeps its checksum.
+    - No driver bug was found. Nothing of the kind "a design choice, not a bug" failed a
+      criterion. Seen and left as it is: the latencies are 0.56 to 0.89 s against 1.0 s,
+      so a miss in 12 episodes is possible; the tool goes on by up to 19 mm after an
+      early or middle request (reported, not gated).
+
+## Final Checklist
+
+- [x] Main paper tables are covered (Tables 1 to 5)
+- [x] Novelty is isolated (P0, P-A, P-M, P-AM; rules under the same contract)
+- [x] Simplicity is defended (smaller-mechanism rule; frozen weights first; margin rule)
+- [x] Frontier contribution is explicitly not claimed
+- [x] Nice-to-have runs are separated from must-run runs
+- [ ] Open items answered before the milestone they block: 9 (M1), 1 (M3), 8 (M4), 2, 6, 7 (M6), 3 (M0, M6, M7)

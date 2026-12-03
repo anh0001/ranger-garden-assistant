@@ -24,6 +24,7 @@ install(PROGRAMS
   scripts/handover_baseline.py
   scripts/handover_recorder.py
   scripts/handover_safety.py
+  scripts/handover_withdrawal.py
   scripts/mimic_joint_state_relay.py
   scripts/person_proxy.py
   scripts/ranger_motion_adapter.py
@@ -42,8 +43,13 @@ install(PROGRAMS
 # handover_episode.py: the kinematic simulator; handover_rules_v3.py: rule versions 3, 4;
 # handover_policy.py: the learned policy's NumPy side (handover_baseline loads it);
 # handover_env.py: its Gymnasium environment, distribution and reward.
+# Stage 4: handover_commitment.py: the commitment contract; handover_contract_episode.py:
+# the kinematic episode under it (handover_withdrawal.py loads both); handover_turn_sets.py:
+# the fixed sets with the exogenous turn; handover_withdrawal_log.py: the recorder's log.
 install(FILES
+  scripts/handover_commitment.py
   scripts/handover_config.py
+  scripts/handover_contract_episode.py
   scripts/handover_core.py
   scripts/handover_env.py
   scripts/handover_episode.py
@@ -53,6 +59,8 @@ install(FILES
   scripts/handover_rules_v2.py
   scripts/handover_rules_v3.py
   scripts/handover_scan.py
+  scripts/handover_turn_sets.py
+  scripts/handover_withdrawal_log.py
   scripts/whole_body_mpc_core.py
   DESTINATION lib/${PROJECT_NAME}
 )
@@ -174,6 +182,18 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_handover_stage2_bags test/test_handover_stage2_bags.py
     ENV ${RANGER_SIM_TEST_ENV})
   ament_add_pytest_test(test_handover_stage2b_tables test/test_handover_stage2b_tables.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  # Stage 4: the commitment contract, its kinematic episode, the turn sets, the
+  # withdrawal's driver in Gazebo and the recorder's log of it.
+  ament_add_pytest_test(test_handover_commitment test/test_handover_commitment.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  ament_add_pytest_test(test_handover_contract_episode test/test_handover_contract_episode.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  ament_add_pytest_test(test_handover_turn_sets test/test_handover_turn_sets.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  ament_add_pytest_test(test_handover_withdrawal test/test_handover_withdrawal.py
+    ENV ${RANGER_SIM_TEST_ENV})
+  ament_add_pytest_test(test_handover_withdrawal_log test/test_handover_withdrawal_log.py
     ENV ${RANGER_SIM_TEST_ENV})
   # Skipped without gymnasium (the training environment, not the ROS Python).
   ament_add_pytest_test(test_handover_env test/test_handover_env.py

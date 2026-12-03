@@ -71,7 +71,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Float64, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 
@@ -89,6 +89,8 @@ def _load_sibling(name: str):
 _metrics = _load_sibling("handover_metrics")
 # The occupied cue's draw of the hand (Stage 1), as person_proxy draws it.
 person_model = _load_sibling("handover_person")
+# Stage 4: the events of a withdrawal and the ground truth around it (a file of its own).
+withdrawal_log = _load_sibling("handover_withdrawal_log")
 core = _metrics.core
 RATE_HZ, MOVING_SPEED_MPS = _metrics.RATE_HZ, _metrics.MOVING_SPEED_MPS
 VIEW_RADIUS_M, CLOSING_RADIUS_M = _metrics.VIEW_RADIUS_M, _metrics.CLOSING_RADIUS_M
@@ -111,6 +113,13 @@ GROUND_TRUTH = "/person/ground_truth"
 PHASE_TOPIC = "/handover_baseline/phase"
 SAFETY_STATE_TOPIC = "/handover_safety/state"
 PLACE_TARGET_TOPIC = "/handover_safety/place_target_request"
+WITHDRAWAL_TOPIC = "/handover_baseline/withdrawal"  # handover_withdrawal.py's events
+MPC_STATE_TOPIC = "/whole_body_mpc/state"
+SCALE_REQUEST_TOPIC = "/handover_safety/scale_request"  # the baseline's request
+MPC_SCALE_TOPIC = "/whole_body_mpc/speed_scale"  # what handover_safety sends on
+SCALE_REASON_TOPIC = "/handover_safety/scale_reason"
+EVENT_COUNTS = {withdrawal_log.REQUEST: "withdrawals",
+                withdrawal_log.RETURNED: "withdrawals_returned"}
 ODOM_FRAME, TCP_FRAME = "odom", "piper_tcp"
 LATCHED_QOS = QoSProfile(
     depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE
@@ -130,6 +139,9 @@ class HandoverRecorder(Node):
         self._written = False
         self._hand: core.Point3 = (0.0, 0.0, 0.0)
         self._take = False
+        self._truth: Optional[core.PersonState] = None  # for the withdrawal's log
+        self._base: Optional[core.Pose2D] = None
+        self._log = withdrawal_log.WithdrawalLog()
         self._tf_buffer = Buffer()
         self._tf_listener = TransformListener(self._tf_buffer, self)
         sub = self.create_subscription
@@ -142,6 +154,12 @@ class HandoverRecorder(Node):
         sub(String, SAFETY_STATE_TOPIC, self._on_safety, LATCHED_QOS)
         sub(String, "/person/fault_active", self._on_fault, LATCHED_QOS)
         sub(PoseStamped, PLACE_TARGET_TOPIC, self._on_place, 10)
+        sub(String, WITHDRAWAL_TOPIC, self._on_withdrawal, 50)
+        sub(String, MPC_STATE_TOPIC, self._on_mpc_state, LATCHED_QOS)
+        sub(Float64, SCALE_REQUEST_TOPIC, lambda m: self._log.on_scale_request(m.data), 10)
+        sub(Float64, MPC_SCALE_TOPIC, lambda m: self._log.on_scale(m.data), 10)
+        sub(String, SCALE_REASON_TOPIC, lambda m: self._log.on_scale_reason(m.data),
+            LATCHED_QOS)
         self._timer = self.create_timer(period, self._tick)
         self.get_logger().info(f"Handover recorder: episode {self._info.episode_id} -> "
                                f"{self._path}")
@@ -158,6 +176,7 @@ class HandoverRecorder(Node):
             "closing_radius": p("closing_radius", CLOSING_RADIUS_M).value,
             "place_tolerance": p("place_tolerance", PLACE_TOLERANCE_M).value,
             "delivery_radius": p("delivery_radius", DELIVERY_RADIUS_M).value,
+            "motion_threshold": p("motion_threshold", withdrawal_log.MOTION_THRESHOLD_M).value,
         }
         for name, value in positive.items():
             if not value > 0.0:
@@ -182,7 +201,10 @@ class HandoverRecorder(Node):
             attempt=p("attempt", 0).value, fault_phase=p("fault_phase", "").value,
             scan_check=p("scan_check", EpisodeInfo.scan_check).value,
             occupied=occupied, policy=Path(weights).stem if weights else "",
+            mechanism=p("mechanism", "").value, m_park=float(p("m_park", 0.0).value),
         )
+        self._motion_threshold = positive["motion_threshold"]
+        self._cfg = cfg
         check_info(self._info)
         self._object = p("object_name", "vitamin_bottle").value
         results = p("results_file", "").value
@@ -203,8 +225,10 @@ class HandoverRecorder(Node):
     def _on_body(self, msg: PoseStamped) -> None:
         p = msg.pose.position
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-        self._metrics.on_person(core.PersonState(
-            p.x, p.y, _yaw_of(msg.pose.orientation), self._hand, False, self._take, stamp))
+        self._truth = core.PersonState(
+            p.x, p.y, _yaw_of(msg.pose.orientation), self._hand, False, self._take, stamp)
+        self._metrics.on_person(self._truth)
+        self._log.on_person(p.x, p.y)
 
     def _on_hand(self, msg: PoseStamped) -> None:
         p = msg.pose.position
@@ -216,8 +240,10 @@ class HandoverRecorder(Node):
     def _on_odom(self, msg: Odometry) -> None:
         pose = msg.pose.pose
         twist = msg.twist.twist
-        self._metrics.on_base((pose.position.x, pose.position.y, _yaw_of(pose.orientation)),
-                              math.hypot(twist.linear.x, twist.linear.y), twist.angular.z)
+        self._base = (pose.position.x, pose.position.y, _yaw_of(pose.orientation))
+        speed = math.hypot(twist.linear.x, twist.linear.y)
+        self._metrics.on_base(self._base, speed, twist.angular.z)
+        self._log.on_base_speed(speed)
 
     def _on_grasp(self, msg: String) -> None:
         self._metrics.on_grasp_state(msg.data, self._now())
@@ -237,6 +263,24 @@ class HandoverRecorder(Node):
         p = msg.pose.position
         self._metrics.on_place_target((p.x, p.y, p.z))
 
+    def _on_withdrawal(self, msg: String) -> None:
+        try:
+            event = withdrawal_log.parse_event(msg.data)
+        except ValueError as exc:
+            self.get_logger().error(f"withdrawal event ignored: {exc}")
+            return
+        self._log.on_event(event)
+        if event["event"] in EVENT_COUNTS:
+            self._metrics.on_contract(EVENT_COUNTS[event["event"]])
+
+    def _on_mpc_state(self, msg: String) -> None:
+        self._log.on_mpc_state(msg.data)
+
+    def _clearance(self) -> Optional[float]:
+        if self._truth is None or self._base is None:
+            return None
+        return core.footprint_clearance(self._base, self._cfg.footprint, self._truth, self._cfg)
+
     def _tcp(self) -> Optional[core.Point3]:
         try:
             transform = self._tf_buffer.lookup_transform(ODOM_FRAME, TCP_FRAME, Time())
@@ -246,8 +290,13 @@ class HandoverRecorder(Node):
         return t.x, t.y, t.z
 
     def _tick(self) -> None:
-        self._metrics.on_tcp(self._tcp())
-        self._metrics.step(self._now())
+        tcp, now = self._tcp(), self._now()
+        self._metrics.on_tcp(tcp)
+        self._metrics.step(now)
+        if self._metrics.is_open:
+            self._log.on_tcp(tcp)
+            self._log.on_clearance(self._clearance())
+            self._log.step(now)
 
     def write(self) -> Optional[dict]:
         """Write the row once (the episode closed, or shutdown with it open)."""
@@ -256,6 +305,10 @@ class HandoverRecorder(Node):
         row = self._metrics.row(self._info)
         write_row(self._path, row)
         self._written = True  # only now: a failed write is retried at shutdown
+        record = self._log.record(self._info.episode_id, self._info.repetition,
+                                  self._info.attempt, self._motion_threshold)
+        if record is not None:
+            withdrawal_log.write_record(withdrawal_log.log_path(self._path), record)
         self.get_logger().info(
             f"episode {row['episode_id']}: outcome={row['outcome']} success={row['success']} "
             f"-> {self._path}")

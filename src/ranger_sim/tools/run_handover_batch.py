@@ -75,6 +75,7 @@ import contextlib
 import csv
 import functools
 import importlib.util
+import json
 import math
 import os
 from pathlib import Path
@@ -139,6 +140,11 @@ BAG_TOPICS = ("/odom", "/cmd_vel", "/cmd_vel_manip", "/cmd_vel_gated",
               "/whole_body_mpc/state")
 # /opt/ros/humble/bin/fastdds is a shell script without a shebang: run through sh.
 FASTDDS = shutil.which("fastdds") or "fastdds"
+
+
+# Stage 4 (handover_baseline.launch.py's choices): the monitor and its route into the MPC.
+MECHANISM_OFF, MECHANISMS = "off", ("off", "P-M")
+MPC_INTEGRATIONS = ("retarget_while_tracking", "pause_retarget_resume")
 
 
 def episode_seed(batch_seed: int, index: int, repetition: int = 0) -> int:
@@ -242,8 +248,82 @@ def late_fault_episodes(seed: int, repetition: int = 0) -> list[dict]:
             for index, (label, faults, phase) in enumerate(specs)]
 
 
+# ---- Stage 4, the gate G0: scripted withdrawals (refine-logs/G0_PRESTATED.md) -------------
+# Conditions of the baseline table: the two with a turn and two static ones. Condition 12
+# was spent on the dry episode and is not one of them.
+G0_CONDITIONS = (32, 33, 20, 24)
+G0_INTERRUPTION_CONDITION = 0
+G0_EARLY_SEC, G0_MIDDLE_SEC = 1.0, 3.0  # after the delivery answer
+G0_LATE_SEC = 0.3  # after the reach ended (the wait for the take began)
+G0_PAUSE_FROM_SEC = 2.0  # the governor's pause before the middle request
+G0_PAUSED_CONDITIONS = (32, 20)  # their middle episode starts from a governor pause
+G0_REQUEST_SEC = 3.0  # the interruption checks' request, after the delivery answer
+# (label, leg whose clock the cancellation is on, from, to): the poll is neither
+# recoverable nor free of the pre-standoff between the two times.
+G0_INTERRUPTIONS = (("cancel in HAND_BACK", "HAND_BACK", 1.0, 3.0),
+                    ("cancel in BASE_BACK", "BASE_BACK", 1.0, 3.0),
+                    ("cancel asked during CARRY", "CARRY", 0.5, 4.5),
+                    ("recovery late in ABORT_WAIT", "BASE_BACK", 1.0, 5.0))
+
+
+def _override(field: str, value: bool, clock: str, start: float,
+              end: Optional[float] = None) -> dict:
+    return {"field": field, "value": value, "clock": clock, "from": start, "to": end}
+
+
+def g0_script(phase: str, paused: bool = False) -> list[dict]:
+    """
+    Return the poll script of a scripted withdrawal `early`, `middle` or `late` in the reach.
+
+    The measured `valid` is held true from the delivery answer on, so the request comes
+    at the scripted time and not at a turn of the person; `recoverable` and `pre_free`
+    stay as measured.
+    """
+    request = {"early": _override("valid", False, "delivery", G0_EARLY_SEC),
+               "middle": _override("valid", False, "delivery", G0_MIDDLE_SEC),
+               "late": _override("valid", False, "reached", G0_LATE_SEC)}[phase]
+    pause = [_override("pause", True, "delivery", G0_PAUSE_FROM_SEC)] if paused else []
+    return [_override("valid", True, "delivery", 0.0), *pause, request]
+
+
+def g0_interruption_script(leg: str, start: float, end: float) -> list[dict]:
+    """Return the script of an interruption check: a request, then a cancel on `leg`'s clock."""
+    return [_override("valid", True, "delivery", 0.0),
+            _override("valid", False, "delivery", G0_REQUEST_SEC),
+            _override("pre_free", False, leg, start, end),
+            _override("recoverable", False, leg, start, end)]
+
+
+def g0_episodes(seed: int, repetition: int = 0) -> list[dict]:
+    """
+    Return G0's 16 episodes: 12 scripted withdrawals, then the 4 interruption checks.
+
+    Episode 3 * i + j is condition G0_CONDITIONS[i] with the request early, in the middle
+    and late (j = 0, 1, 2); episodes 12 to 15 are G0_INTERRUPTIONS on
+    G0_INTERRUPTION_CONDITION. Each keeps its condition's person and seed.
+    """
+    conditions = {e["episode_id"]: e for e in baseline_episodes(seed, repetition)}
+    episodes = []
+
+    def add(condition: int, label: str, script: list[dict]) -> None:
+        source = conditions[condition]
+        episodes.append({**source, "episode_id": len(episodes), "condition": condition,
+                         "label": f"c{condition} ({source['label']}) {label}",
+                         "poll_script": json.dumps(script)})
+
+    for condition in G0_CONDITIONS:
+        for phase in ("early", "middle", "late"):
+            paused = phase == "middle" and condition in G0_PAUSED_CONDITIONS
+            add(condition, f"{phase}{' from a pause' if paused else ''}",
+                g0_script(phase, paused))
+    for label, leg, start, end in G0_INTERRUPTIONS:
+        add(G0_INTERRUPTION_CONDITION, label, g0_interruption_script(leg, start, end))
+    return episodes
+
+
 SETS = {"baseline": baseline_episodes, "faults": fault_episodes,
-        "faults_late": late_fault_episodes}
+        "faults_late": late_fault_episodes, "g0": g0_episodes}
+SCRIPTED_SETS = ("g0",)  # their episodes carry their own poll script; they need the monitor
 # Stage 2: the occupied cue per episode; "agree": busy hands exactly when no hand extends.
 OCCUPIED_CHOICES = ("false", "true", "agree")
 # A learned policy keeps rule version 2's routes and speed scale (POLICY_RULE_VERSION).
@@ -258,18 +338,48 @@ def _occupied(flag: str, episode: dict) -> bool:
 
 def select_episodes(set_name: str, seed: int, repetitions: list[int], rule_version: int,
                     scan_check: str, only: Optional[list[int]] = None,
-                    occupied: str = "false", policy_weights: str = "") -> list[dict]:
+                    occupied: str = "false", policy_weights: str = "",
+                    contract: Optional[dict] = None) -> list[dict]:
     """
     Return the set's episodes per repetition, with the run's settings.
+
+    `contract` (Stage 4, contract_settings()) goes into each episode as it is.
 
     The rule version, the scan check, the occupied cue (OCCUPIED_CHOICES) and
     the policy file (absolute path, or '' for the rules) go into each episode;
     the set functions stay untouched (the simulator and the gate read them).
     """
     return [{**episode, "rule_version": rule_version, "scan_check": scan_check,
-             "occupied": _occupied(occupied, episode), "policy_weights": policy_weights}
+             "occupied": _occupied(occupied, episode), "policy_weights": policy_weights,
+             **(contract or {}),
+             # A scripted set's own script stands (contract_settings refuses a second one).
+             **({"poll_script": episode["poll_script"]} if "poll_script" in episode else {})}
             for repetition in repetitions for episode in SETS[set_name](seed, repetition)
             if only is None or episode["episode_id"] in only]
+
+
+def contract_settings(mechanism: str, m_park: float, mpc_integration: str,
+                      poll_script: str) -> dict:
+    """
+    Return the Stage 4 settings of an episode; ValueError for a setting without the monitor.
+
+    With the mechanism off the episode carries the mechanism only: the launch then
+    runs handover_baseline.py, which knows none of the other three.
+    """
+    if mechanism == MECHANISM_OFF:
+        if m_park or poll_script or mpc_integration != MPC_INTEGRATIONS[0]:
+            raise ValueError("--m-park, --mpc-integration and --poll-script need "
+                             "--mechanism P-M")
+        return {"mechanism": MECHANISM_OFF}
+    if m_park < 0.0:
+        raise ValueError(f"--m-park must not be negative, got {m_park}")
+    if poll_script:
+        try:
+            json.loads(poll_script)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"--poll-script is not JSON: {error}") from error
+    return {"mechanism": mechanism, "m_park": float(m_park),
+            "mpc_integration": mpc_integration, "poll_script": poll_script}
 
 
 def policy_label(weights: str) -> str:
@@ -323,10 +433,17 @@ def launch_arguments(episode: dict, results_file: Path, use_nav: bool) -> list[s
     phase = [f"fault_phase:={episode['fault_phase']}"] if episode.get("fault_phase") else []
     weights = episode.get("policy_weights") or ""
     policy = [f"policy_weights:={weights}"] if weights else []
+    # Stage 4: only a monitored episode names its settings (off is the launch's default).
+    contract = []
+    if episode.get("mechanism", MECHANISM_OFF) != MECHANISM_OFF:
+        contract = [f"mechanism:={episode['mechanism']}", f"m_park:={episode['m_park']:g}",
+                    f"mpc_integration:={episode['mpc_integration']}"]
+        if episode.get("poll_script"):
+            contract.append(f"poll_script:={episode['poll_script']}")
     return ["execute:=true", f"use_nav:={_literal(use_nav)}",
             *(f"{key}:={_literal(episode[key])}" for key in keys),
             f"occupied:={_literal(bool(episode.get('occupied', False)))}", *phase, *policy,
-            f"results_file:={results_file}"]
+            *contract, f"results_file:={results_file}"]
 
 
 def bringup_command(use_nav: bool) -> list[str]:
@@ -505,7 +622,9 @@ def episode_row(episode: dict, outcome: str) -> dict:
         fault_phase=episode.get("fault_phase", ""),
         scan_check=episode.get("scan_check", recorder.EpisodeInfo.scan_check),
         occupied=bool(episode.get("occupied", False)),
-        policy=policy_label(episode.get("policy_weights") or ""))
+        policy=policy_label(episode.get("policy_weights") or ""),
+        mechanism=episode.get("mechanism", MECHANISM_OFF),
+        m_park=float(episode.get("m_park", 0.0)))
     row = recorder.EpisodeMetrics(recorder.core.default_config()).row(info)
     return {**row, "outcome": outcome}
 
@@ -740,6 +859,16 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--policy-weights", type=Path, default=None,
                         help="a learned policy's .npz (a named copy: its stem labels the "
                              "rows; needs --rule-version 2); default: the rules")
+    parser.add_argument("--mechanism", choices=MECHANISMS, default=MECHANISM_OFF,
+                        help="Stage 4: P-M runs the baseline under the monitor")
+    parser.add_argument("--m-park", type=float, default=0.0,
+                        help="Stage 4: the contract's park margin (m)")
+    parser.add_argument("--mpc-integration", choices=MPC_INTEGRATIONS,
+                        default=MPC_INTEGRATIONS[0],
+                        help="Stage 4: how a withdrawal's first target reaches the MPC")
+    parser.add_argument("--poll-script", default="",
+                        help="Stage 4: JSON overrides of the monitor's poll (scripted "
+                             "withdrawals; see handover_withdrawal.py)")
     parser.add_argument("--bag", action="store_true",
                         help="record BAG_TOPICS per episode into <out>/bag_<tag>/")
     parser.add_argument("--resume", action="store_true",
@@ -762,8 +891,17 @@ def main(argv: Optional[list[str]] = None) -> int:
             check_policy(weights, args.rule_version)
         except ValueError as error:  # before any episode
             raise SystemExit(str(error)) from error
+    try:
+        contract = contract_settings(args.mechanism, args.m_park, args.mpc_integration,
+                                     args.poll_script)
+    except ValueError as error:  # before any episode
+        raise SystemExit(str(error)) from error
+    if args.set in SCRIPTED_SETS and (contract["mechanism"] == MECHANISM_OFF
+                                      or args.poll_script):
+        raise SystemExit(f"--set {args.set} needs --mechanism P-M and no --poll-script "
+                         "(its episodes carry their own)")
     episodes = select_episodes(args.set, args.seed, args.repetitions, args.rule_version,
-                               args.scan_check, args.only, args.occupied, weights)
+                               args.scan_check, args.only, args.occupied, weights, contract)
     out = args.out.expanduser()
     if args.dry_run:
         for episode in episodes:

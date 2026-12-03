@@ -14,7 +14,10 @@ position. When the TCP has been within take_reach of the shoulder and
 still for still_sec, after a second delay from the same range the hand
 moves to the TCP and `take` turns true on contact. After the object
 detaches the hand returns to rest. facing_change is added to the
-facing facing_change_delay after the robot first stood still nearby.
+facing facing_change_delay after the robot first stood still nearby; or,
+with facing_change_at (Stage 4, the exogenous turn), that long after the
+baseline's AWAY phase ended, whatever the robot does afterwards (step()'s
+`phase`; a script that is never told a phase after AWAY does not turn).
 
 FaultInjector (pure): turns a ground-truth sample into the measured one
 (person_proxy.py's docstring describes the twelve fault values).
@@ -86,6 +89,7 @@ EXTEND_PROB_IDLE = 0.9
 EXTEND_PROB_OCCUPIED = 0.1
 CONTACT_M = 0.02  # hand this close to its goal: arrived (the take: touching the object)
 TIME_EPS_SEC = 1e-9  # fault window edges
+AWAY_PHASE = "AWAY"  # handover_baseline.py's phase before TRANSIT
 
 
 @dataclasses.dataclass(frozen=True)
@@ -127,6 +131,8 @@ class ScriptSettings:
     extend_from_occupied: bool = False
     extend_prob_idle: float = EXTEND_PROB_IDLE
     extend_prob_occupied: float = EXTEND_PROB_OCCUPIED
+    # Stage 4, the exogenous turn: seconds after AWAY ended; None is the trigger above.
+    facing_change_at: Optional[float] = None
 
 
 def check_probability(name: str, value) -> float:
@@ -182,6 +188,8 @@ class PersonScript:
         self._facing_changed = False
         self._still_since: Optional[float] = None
         self._first_still_near: Optional[float] = None
+        self._saw_away = False
+        self._away_ended: Optional[float] = None
         self._reaction_at: Optional[float] = None
         self._tcp_still_since: Optional[float] = None
         self._take_at: Optional[float] = None
@@ -261,8 +269,20 @@ class PersonScript:
             return robot.tcp
         return self._local(self._s.hand_extended)
 
-    def step(self, now: float, robot: RobotView) -> PersonState:
-        """Advance to `now` with the robot as seen; return the person's state."""
+    def _facing_change_due(self, now: float, phase: Optional[str]) -> bool:
+        """Whether the facing change has come: the exogenous time, else the old trigger."""
+        if self._s.facing_change_at is None:
+            return (self._first_still_near is not None
+                    and now - self._first_still_near >= self._s.facing_change_delay)
+        if phase == AWAY_PHASE:
+            self._saw_away = True
+        elif phase and self._saw_away and self._away_ended is None:
+            self._away_ended = now
+        return (self._away_ended is not None
+                and now - self._away_ended >= self._s.facing_change_at - TIME_EPS_SEC)
+
+    def step(self, now: float, robot: RobotView, phase: Optional[str] = None) -> PersonState:
+        """Advance to `now` with the robot as seen (`phase`: the baseline's); return the state."""
         dt = 0.0 if self._last_now is None else max(0.0, now - self._last_now)
         self._last_now = now
         distance = self._robot_distance(robot)
@@ -272,8 +292,7 @@ class PersonScript:
             self._turned = True
         near = distance <= self._s.notice_distance
         still = self._update_still(now, robot, near)
-        if (self._first_still_near is not None and not self._facing_changed
-                and now - self._first_still_near >= self._s.facing_change_delay):
+        if not self._facing_changed and self._facing_change_due(now, phase):
             self._facing_changed = True
         if (self._turned and near and still and self._extends
                 and self._reaction_at is None and not self._taken):

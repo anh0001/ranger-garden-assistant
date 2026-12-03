@@ -16,6 +16,10 @@ version 2 (PolicyDecisions inherits request_scale and plan_route).
       offer_lock (Stage 2b, default "off"): "hand" allows OFFER only to an extended
       hand or once the wait reached hand_wait_long_sec; "hand_and_place" also holds
       PLACE until the hand or hand_wait_sec.
+      Under a commitment contract (Stage 4, handover_commitment.py) the driver gives
+      the valid answers at the pre-standoff (`allowed`: the mask is exactly those,
+      whatever the lock) and an admission of the standoffs (`admit`: a slot the
+      admission refuses is masked; the observation is unchanged).
   Observation: 399 values in [-2, 2]: 14 global (FEATURES) and 11 per slot
       (zeros when the slot is not free). The robot pose is what the decisions
       know without being told: nav_away_pose at the first choice, then the
@@ -148,6 +152,14 @@ def wait_mask(cfg: core.HandoverConfig, waited_sec: float, place_available: bool
     return mask
 
 
+def allowed_mask(allowed: frozenset) -> np.ndarray:
+    """Return the waiting mask of a contract's valid answers (handover_commitment)."""
+    mask = np.zeros(ACTION_DIM, dtype=bool)
+    for action, answer in ANSWERS.items():
+        mask[action] = answer in allowed
+    return mask
+
+
 class WaitClock:
     """When a decision is due at the pre-standoff: each WAIT_DECISION_SEC step, each hand edge."""
 
@@ -228,9 +240,14 @@ class PolicyObserver:
         self._choice: Optional[_Choice] = None
         self._facing_at_choice = 0.0
 
-    def choose(self, person: core.PersonState, options: tuple,
-               need_place: bool) -> tuple[np.ndarray, np.ndarray]:
-        """Return the observation and the mask of a choice among `options`."""
+    def choose(self, person: core.PersonState, options: tuple, need_place: bool,
+               admit=None) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Return the observation and the mask of a choice among `options`.
+
+        `admit` (a contract's admission, Standoff -> bool) masks the slots it
+        refuses; their features stay.
+        """
         cfg = self.cfg
         block = np.zeros((N_SLOTS, len(SLOT_FEATURES)))
         standoffs = [None] * N_SLOTS
@@ -240,11 +257,11 @@ class PolicyObserver:
             fitted = rules_v2.fit_offer(person, option, cfg)
             block[slot] = _slot_row(person, option, fitted, self.robot, cfg,
                                     self.observation_version)
+            answer = fitted
             if need_place:
-                if option.offer_ok and option.place_ok:
-                    mask[slot], standoffs[slot] = True, option
-            elif fitted is not None:
-                mask[slot], standoffs[slot] = True, fitted
+                answer = option if option.offer_ok and option.place_ok else None
+            if answer is not None and (admit is None or admit(answer)):
+                mask[slot], standoffs[slot] = True, answer
         self._choice = _Choice(person, need_place, block, standoffs, rules_v2.hand_side(person))
         self._facing_at_choice = person.facing
         place_available = any(s.offer_ok and s.place_ok for s in options)
@@ -269,8 +286,13 @@ class PolicyObserver:
         return self.clock.due(waited_sec, hand_extended)
 
     def wait(self, facing_now: float, rechoices: int, waited_sec: float, hand_extended: bool,
-             place_available: bool) -> tuple[np.ndarray, np.ndarray]:
-        """Return the observation and the mask at the pre-standoff of the last choice."""
+             place_available: bool,
+             allowed: Optional[frozenset] = None) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Return the observation and the mask at the pre-standoff of the last choice.
+
+        `allowed` (a contract's valid answers) replaces the mask of wait_mask.
+        """
         choice = self._choice
         person = dataclasses.replace(choice.person, facing=facing_now)
         values = self._global(facing_now, hand_extended, waited_sec, rechoices, place_available,
@@ -278,6 +300,8 @@ class PolicyObserver:
         block = choice.block.copy()
         if choice.slot is not None:
             block[choice.slot, _SLOT["chosen"]] = 1.0
+        if allowed is not None:
+            return self._vector(values, block), allowed_mask(allowed)
         return (self._vector(values, block),
                 wait_mask(self.cfg, waited_sec, place_available, rechoices, hand_extended,
                           self.offer_lock))
@@ -415,11 +439,14 @@ class PolicyDecisions(rules_v2.RuleDecisionsV2):
         self.observer = PolicyObserver(cfg, away_pose, version, offer_lock)
         self._facing_now, self._rechoices = 0.0, 0
         self._last = core.WAIT
+        # Set by a contract's driver before it asks (None: no contract).
+        self.admit = None  # Standoff -> whether the admission takes it
+        self.allowed: Optional[frozenset] = None  # the valid answers at the pre-standoff
 
     def choose_standoff(self, person: core.PersonState, options: tuple[core.Standoff, ...],
                         need_place: bool) -> Optional[core.Standoff]:
         """Return the slot the network picks among the valid ones, or None without any."""
-        obs, mask = self.observer.choose(person, options, need_place)
+        obs, mask = self.observer.choose(person, options, need_place, self.admit)
         self._last = core.WAIT
         if not mask.any():
             return None
@@ -434,10 +461,12 @@ class PolicyDecisions(rules_v2.RuleDecisionsV2):
     def wait_or_go(self, waited_sec: float, hand_extended: bool,
                    place_available: bool = False) -> str:
         """Decide when due (WAIT, OFFER, PLACE or RECHOOSE), else repeat the last answer."""
-        if not self.observer.due(waited_sec, hand_extended):
+        due = self.observer.due(waited_sec, hand_extended)
+        # Under a contract a repeated answer that is no longer valid is decided anew.
+        if not due and (self.allowed is None or self._last in self.allowed):
             return self._last
         obs, mask = self.observer.wait(self._facing_now, self._rechoices, waited_sec,
-                                       hand_extended, place_available)
+                                       hand_extended, place_available, self.allowed)
         self._last = ANSWERS[self._act(obs, mask)]
         return self._last
 

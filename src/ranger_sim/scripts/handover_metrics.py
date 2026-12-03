@@ -82,7 +82,12 @@ STAGE_1_COLUMNS = ("occupied", "policy", "backend", "test_set", "offer_bearing_d
                    "scene_dx", "scene_dy", "feasible")
 # Appended in Stage 1b (the delivery measure and its span).
 STAGE_1B_COLUMNS = ("delivery_outside_70_sec", "delivery_window_sec")
-COLUMNS = STAGE_0_5_COLUMNS + STAGE_1_COLUMNS + STAGE_1B_COLUMNS
+# Appended in Stage 4 (the commitment contract): the run's mechanism and margin, the
+# exogenous turn's time after AWAY (empty: the old trigger), and the contract's counts.
+STAGE_4_COLUMNS = ("mechanism", "m_park", "turn_offset_sec", "withdrawals",
+                   "withdrawals_returned", "refreshes")
+CONTRACT_COUNTS = STAGE_4_COLUMNS[3:]
+COLUMNS = STAGE_0_5_COLUMNS + STAGE_1_COLUMNS + STAGE_1B_COLUMNS + STAGE_4_COLUMNS
 BACKENDS = ("gazebo", "kinematic")
 SCAN_STOP = "STOP: scan"
 # The banded closing speeds use steps of at least this fraction of the timer period:
@@ -118,6 +123,10 @@ class EpisodeInfo:
     scene_dx: float = 0.0
     scene_dy: float = 0.0
     feasible: Optional[bool] = None
+    # Stage 4.
+    mechanism: str = ""
+    m_park: float = 0.0
+    turn_offset_sec: Optional[float] = None
 
 
 def check_info(info: EpisodeInfo) -> EpisodeInfo:
@@ -185,6 +194,7 @@ class EpisodeMetrics:
             "max_closing_far_mps": 0.0, "max_closing_near_mps": 0.0,
             "min_tcp_torso_clearance_m": math.inf, "viol_tcp_contact_sec": 0.0, "scan_stops": 0,
             "delivery_outside_70_sec": 0.0, "delivery_window_sec": 0.0,
+            **{name: 0 for name in CONTRACT_COUNTS},
         }
 
     @property
@@ -275,6 +285,12 @@ class EpisodeMetrics:
         if active and self._fault_at is None:
             self._fault_at = now
         self._fault_active = bool(active)
+
+    def on_contract(self, count: str) -> None:
+        """Count one event of the commitment contract (a name of CONTRACT_COUNTS)."""
+        core.check_choice("count", count, CONTRACT_COUNTS)
+        if self.is_open:
+            self.values[count] += 1
 
     def on_safety_state(self, state: str) -> None:
         """/handover_safety/state; OK -> STOP edges inside the window count."""
@@ -440,6 +456,8 @@ class EpisodeMetrics:
             "test_set": info.test_set, "offer_bearing_deg": _rounded(self._offer_bearing),
             "scene_dx": info.scene_dx, "scene_dy": info.scene_dy,
             "feasible": "" if info.feasible is None else int(info.feasible),
+            "mechanism": info.mechanism, "m_park": info.m_park,
+            "turn_offset_sec": _rounded(info.turn_offset_sec),
         }
         return {key: row[key] for key in COLUMNS}
 

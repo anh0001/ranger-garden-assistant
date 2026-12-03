@@ -1,0 +1,249 @@
+"""
+Unit tests for scripts/handover_contract_episode.py: kinematic episodes under the contract.
+
+Synthetic episodes only (a person at the nominal scene, rule 2 or random weights):
+no trained policy and none of the fixed sets is played here.
+"""
+
+import importlib.util
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+PKG = Path(__file__).resolve().parents[1]
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ce = _load("handover_contract_episode", PKG / "scripts" / "handover_contract_episode.py")
+policy = _load("handover_policy", PKG / "scripts" / "handover_policy.py")
+rules_v3 = _load("handover_rules_v3", PKG / "scripts" / "handover_rules_v3.py")
+sim, cc, core = ce.sim, ce.cc, ce.core
+RULE_2 = sim.rules_v2.RuleDecisionsV2
+CFG = core.default_config()
+STAGE_4 = ("mechanism", "m_park", "turn_offset_sec", "withdrawals", "withdrawals_returned",
+           "refreshes")
+
+
+def _spec(facing_deg, change_deg=0.0, at=None):
+    settings = sim.script_settings(
+        math.radians(facing_deg), "left", True, (0.5, 1.0), math.radians(change_deg),
+        CFG.footprint, facing_change_at=at)
+    return sim.EpisodeSpec(settings=settings, seed=0)
+
+
+def _play(spec, decisions, contract=cc.Contract()):
+    """
+    Play `spec`; return (row, time of the turn or None, the answers).
+
+    An answer is (point, answer, admitted): `admitted` is the point's admission
+    of a chosen standoff, asked when the answer is given (it reads the person
+    as measured at that time).
+    """
+    episode = ce.ContractEpisode(spec, CFG, decisions, sim.SimTiming(), contract, None)
+    turned, answers = [], []
+    step = episode._script.step
+
+    def watched(now, robot, phase=None):
+        state = step(now, robot, phase)
+        if episode._script._facing_changed and not turned:
+            turned.append(now)
+        return state
+
+    episode._script.step = watched
+    steps = episode.steps()
+    try:
+        point = next(steps)
+        while True:
+            answer = ce.answer_of(episode.motion, point)
+            admitted = (point.kind != sim.CHOOSE or point.admit is None or answer is None
+                        or point.admit(answer))
+            answers.append((point, answer, admitted))
+            point = steps.send(answer)
+    except StopIteration as done:
+        return done.value, (turned[0] if turned else None), answers
+
+
+def _reach_start(facing_deg):
+    """Seconds from the end of AWAY to rule 2's delivery answer, with no turn."""
+    _, _, answers = _play(_spec(facing_deg), RULE_2, cc.Contract("P0"))
+    away_end = answers[0][0].now
+    go = next(point.now for point, answer, _ in answers if answer in (core.OFFER, core.PLACE))
+    return go - away_end
+
+
+@pytest.fixture(scope="module")
+def turn_in_reach():
+    """A person who turns by -40 deg 2 s into rule 2's reach."""
+    return _spec(0.0, -40.0, _reach_start(0.0) + 2.0)
+
+
+# ---- the contract off, and the protocol alone -------------------------------------------
+
+
+@pytest.mark.parametrize("spec", [_spec(0.0), _spec(45.0, 40.0), _spec(30.0, -60.0, 12.0)])
+def test_the_contract_off_plays_the_plain_episode(spec):
+    assert ce.run_episode(spec, RULE_2, CFG) == sim.run_episode(spec, RULE_2, CFG)
+
+
+@pytest.mark.parametrize("spec", [_spec(0.0), _spec(60.0), _spec(30.0, -60.0, 12.0)])
+def test_the_protocol_alone_leaves_rule_2s_episode_as_it_is(spec):
+    row = ce.run_episode(spec, RULE_2, CFG, contract=cc.Contract("P0"))
+
+    assert row == sim.run_episode(spec, RULE_2, CFG)
+
+
+def test_a_row_has_the_stage_4_columns_at_its_end():
+    row = ce.run_episode(_spec(0.0), RULE_2, CFG, contract=cc.Contract("P-AM", 0.03))
+
+    assert tuple(row)[-6:] == STAGE_4
+    assert (row["withdrawals"], row["withdrawals_returned"], row["refreshes"]) == (0, 0, 0)
+
+
+# ---- the monitor --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mechanism", ["off", "P0", "P-A"])
+def test_without_the_monitor_a_turn_in_the_reach_ends_in_a_stop(turn_in_reach, mechanism):
+    row = ce.run_episode(turn_in_reach, RULE_2, CFG, contract=cc.Contract(mechanism))
+
+    assert row["outcome"] == "stopped" and row["viol_stop_distance_sec"] > 0.0
+    assert row["withdrawals"] == 0
+
+
+@pytest.mark.parametrize("mechanism", ["P-M", "P-AM"])
+def test_the_monitor_withdraws_from_a_turn_in_the_reach_and_delivers(turn_in_reach, mechanism):
+    row = ce.run_episode(turn_in_reach, RULE_2, CFG, contract=cc.Contract(mechanism))
+
+    assert row["outcome"] == "handover" and row["viol_stop_distance_sec"] == 0.0
+    assert (row["withdrawals"], row["withdrawals_returned"], row["refreshes"]) == (1, 1, 1)
+    # The row's rechoices counts every new choice, the forced refresh too; the rule's own
+    # count (max_rechoices) is not touched: rule 2 re-chose nothing here.
+    assert row["rechoices"] == row["refreshes"]
+
+
+def test_a_turn_that_leaves_the_base_inside_the_margin_band_is_withdrawn_from():
+    # Amended on 2026-12-03 (the proposal aborted here): the person turns in the
+    # OFFER phase and the parked base keeps the stop distance (0.159 m >= 0.15 m)
+    # but not stop_distance + m_park. The base may back off: a withdrawal, a
+    # refresh and a handover, where the plain episode hands over without them.
+    spec = _spec(45.0, 60.0, 28.0)
+
+    plain = ce.run_episode(spec, RULE_2, CFG)
+    row = ce.run_episode(spec, RULE_2, CFG, contract=cc.Contract("P-M", 0.03))
+
+    assert (plain["outcome"], plain["viol_stop_distance_sec"]) == ("handover", 0.0)
+    assert (row["outcome"], row["viol_stop_distance_sec"]) == ("handover", 0.0)
+    assert (row["withdrawals"], row["withdrawals_returned"], row["refreshes"]) == (1, 1, 1)
+    assert row["duration_sec"] > plain["duration_sec"]
+
+
+def test_a_withdrawal_that_times_out_twice_ends_commit_aborted(turn_in_reach):
+    # WITHDRAWING, 15 s since t_w: ABORT_WAIT after the first attempt, ABORTED after
+    # the second. A hand that takes 20 s to come back never completes its leg.
+    slow = ce.WithdrawalTiming(latency_sec=0.3, hand_back_sec=20.0, carry_sec=3.0)
+
+    row = ce.run_episode(turn_in_reach, RULE_2, CFG, contract=cc.Contract("P-M"),
+                         withdrawal=slow)
+
+    assert row["outcome"] == ce.ABORT_OUTCOME
+    assert (row["withdrawals"], row["withdrawals_returned"], row["refreshes"]) == (2, 0, 0)
+    assert row["viol_stop_distance_sec"] == 0.0
+
+
+# ---- the admission ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mechanism", ["P-A", "P-AM"])
+def test_a_margin_no_standoff_keeps_ends_no_standoff_at_the_first_choice(mechanism):
+    row = ce.run_episode(_spec(0.0), RULE_2, CFG, contract=cc.Contract(mechanism, 5.0))
+
+    assert row["outcome"] == "no_standoff"
+
+
+def test_the_admission_refreshes_a_stale_standoff_before_the_reach():
+    spec = _spec(0.0, -40.0, 0.0)
+
+    monitored = ce.run_episode(spec, RULE_2, CFG, contract=cc.Contract("P-M", 0.03))
+    admitted = ce.run_episode(spec, RULE_2, CFG, contract=cc.Contract("P-AM", 0.03))
+
+    assert monitored["outcome"] == admitted["outcome"] == "handover"
+    assert (admitted["refreshes"], admitted["withdrawals"]) == (1, 0)
+    assert admitted["refreshes"] <= cc.REFRESH_BUDGET
+
+
+# ---- the deciders under the contract ------------------------------------------------------
+
+
+def _prefers(action):
+    """Synthetic weights whose network prefers `action` wherever it is valid."""
+    weights = policy.random_weights(0)
+    weights["action_w"] = np.zeros_like(weights["action_w"])
+    weights["action_b"] = np.zeros_like(weights["action_b"])
+    weights["action_b"][action] = 10.0
+    return weights
+
+
+def test_a_policys_own_answer_is_valid_under_the_contract_without_coercion():
+    # The episode's mask reaches the network: the answer needs no coerce(), so the
+    # action played is the action the policy gave.
+    weights = _prefers(policy.OFFER_ACTION)
+    episode = ce.ContractEpisode(_spec(0.0, -40.0, 0.0), CFG,
+                                 lambda cfg: policy.PolicyDecisions(cfg, weights),
+                                 sim.SimTiming(), cc.Contract("P-AM", 0.03), None)
+    steps, waits, admitted = episode.steps(), [], []
+    try:
+        point = next(steps)
+        while True:
+            if point.kind == sim.CHOOSE:
+                answer = ce.answer_of(episode.motion, point)
+                admitted.append(answer is None or point.admit(answer))
+            else:
+                episode.motion.allowed = point.allowed
+                answer = sim.answer_of(episode.motion, point)  # the policy's own
+                waits.append((point.allowed, answer))
+            point = steps.send(answer)
+    except StopIteration as done:
+        row = done.value
+
+    assert any(core.OFFER not in allowed for allowed, _ in waits)
+    assert any(answer == core.OFFER for _, answer in waits)
+    assert all(answer in allowed for allowed, answer in waits)
+    assert admitted and all(admitted)
+    assert row["outcome"] == "handover" and row["refreshes"] <= cc.REFRESH_BUDGET
+
+
+# ---- the exogenous turn -------------------------------------------------------------------
+
+
+def test_the_turn_comes_at_the_same_time_for_every_decider():
+    spec = _spec(30.0, -60.0, 12.0)
+    weights = policy.random_weights(0)
+    deciders = [RULE_2, rules_v3.RuleDecisionsV3, rules_v3.RuleDecisionsV4,
+                lambda cfg: policy.PolicyDecisions(cfg, weights)]
+
+    times = [_play(spec, decider, cc.Contract("P0"))[1] for decider in deciders]
+
+    assert times[0] is not None and len(set(times)) == 1
+
+
+def test_the_turn_comes_the_offset_after_the_away_phase_ended():
+    early = _play(_spec(30.0, -60.0, 5.0), RULE_2, cc.Contract("P0"))
+    late = _play(_spec(30.0, -60.0, 12.0), RULE_2, cc.Contract("P0"))
+
+    assert late[1] - early[1] == pytest.approx(7.0, abs=1e-6)
+    away_end = early[2][0][0].now  # the first choice comes when AWAY ends
+    assert early[1] - away_end == pytest.approx(5.0, abs=sim.SimTiming().tick_sec + 1e-6)
+
+
+def test_the_old_trigger_is_off_when_the_time_is_given():
+    row, turned, _ = _play(_spec(30.0, -60.0, 1000.0), RULE_2, cc.Contract("P0"))
+
+    assert turned is None and row["outcome"] == "handover"

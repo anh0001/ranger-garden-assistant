@@ -10,6 +10,7 @@ single row and the CSV file.
 import csv
 from datetime import datetime
 import importlib.util
+import json
 import math
 from pathlib import Path
 
@@ -550,11 +551,12 @@ def test_the_row_carries_the_stage_0_5_settings():
 
     assert list(row) == list(recorder.COLUMNS)
     assert recorder.COLUMNS[:26] == recorder.STAGE_0_COLUMNS
-    # Changed by design in Stage 1b: 40 columns, the 8 of STAGE_1_COLUMNS, the 2 of
-    # STAGE_1B_COLUMNS.
-    assert len(recorder.COLUMNS) == 50 and recorder.COLUMNS[40:48] == recorder.STAGE_1_COLUMNS
+    # Changed by design in Stage 4: 40 columns, the 8 of STAGE_1_COLUMNS, the 2 of
+    # STAGE_1B_COLUMNS, the 6 of STAGE_4_COLUMNS (the commitment contract), at the end.
+    assert len(recorder.COLUMNS) == 56 and recorder.COLUMNS[40:48] == recorder.STAGE_1_COLUMNS
     assert recorder.COLUMNS[:40] == recorder.STAGE_0_5_COLUMNS
-    assert recorder.COLUMNS[48:] == recorder.STAGE_1B_COLUMNS
+    assert recorder.COLUMNS[48:50] == recorder.STAGE_1B_COLUMNS
+    assert recorder.COLUMNS[50:] == recorder._metrics.STAGE_4_COLUMNS
     assert (row["rule_version"], row["repetition"], row["attempt"], row["fault_phase"],
             row["scan_check"], row["failed_step"]) == (2, 1, 1, "APPROACH", "observe", "")
 
@@ -829,3 +831,90 @@ def test_a_48_column_file_of_stage_1_is_refused_for_appending(tmp_path):
 
     with pytest.raises(ValueError, match="48 columns"):
         recorder.write_row(path, _metrics().row(recorder.EpisodeInfo()))
+
+
+# ---- Stage 4: the withdrawal's events -----------------------------------------------------
+
+
+def _withdrawal(name, t, leg=None, attempt=1):
+    return String(data=json.dumps({"event": name, "leg": leg, "attempt": attempt, "t": t}))
+
+
+def test_a_withdrawal_is_counted_in_the_row_and_logged_beside_it(make_node, tmp_path):
+    path = tmp_path / "episodes.csv"
+    node = make_node(results_file=str(path), episode_id=6, mechanism="P-M", m_park=0.03)
+    clock = [5.0]
+    node._now = lambda: clock[0]
+    node._tcp = lambda: (0.2, -0.5, 0.9)
+    node._truth = core.PersonState(0.504, -0.858, 0.0, (0.0, 0.0, 0.0), False, False, 5.0)
+    node._base = (0.0, 0.0, 0.0)
+    node._log.on_person(0.504, -0.858)
+
+    node._on_phase(String(data="TRANSIT"))
+    node._tick()  # 4 s before the first event: outside the pre-roll, not kept
+    clock[0] = 9.0
+    node._on_withdrawal(_withdrawal("request", 9.0, "HAND_BACK"))
+    node._on_mpc_state(String(data="TRACKING"))
+    node._log.on_scale_request(1.0)
+    node._log.on_scale(0.4)
+    node._tick()
+    clock[0] = 20.0
+    node._on_withdrawal(_withdrawal("returned", 20.0))
+    node._tick()
+    node._on_phase(String(data="DONE: withdrawn"))
+
+    (row,) = list(csv.DictReader(path.open()))
+    assert (row["outcome"], row["success"]) == ("withdrawn", "0")
+    assert (row["mechanism"], float(row["m_park"])) == ("P-M", 0.03)
+    assert (row["withdrawals"], row["withdrawals_returned"]) == ("1", "1")
+    (record,) = [json.loads(line) for line in
+                 (tmp_path / "episodes.withdrawal.jsonl").read_text().splitlines()]
+    assert record["episode_id"] == 6
+    assert [e["event"] for e in record["events"]] == ["request", "returned"]
+    assert [s["t"] for s in record["samples"]] == [9.0, 20.0]
+    assert record["samples"][0]["mpc_state"] == "TRACKING"
+    assert (record["samples"][0]["scale_request"], record["samples"][0]["scale_mpc"]) == (
+        1.0, 0.4)
+    assert record["scale_excess"] == pytest.approx(-0.6)
+    assert record["samples"][0]["clearance_m"] == pytest.approx(
+        core.footprint_clearance(node._base, node._cfg.footprint, node._truth, node._cfg),
+        abs=1e-4)
+    assert record["measures"][0]["ended"] == "returned"
+
+
+def test_an_episode_without_a_withdrawal_writes_no_log(make_node, tmp_path):
+    path = tmp_path / "episodes.csv"
+    node = make_node(results_file=str(path))
+    node._now = lambda: 5.0
+
+    node._on_phase(String(data="TRANSIT"))
+    node._on_phase(String(data="DONE: handover"))
+
+    assert path.exists() and not (tmp_path / "episodes.withdrawal.jsonl").exists()
+
+
+def test_a_message_that_is_not_an_event_is_ignored(make_node, tmp_path):
+    node = make_node(results_file=str(tmp_path / "episodes.csv"))
+    node._now = lambda: 5.0
+    node._on_phase(String(data="TRANSIT"))
+
+    node._on_withdrawal(String(data="not json"))
+
+    assert node._log.events == [] and node._metrics.values["withdrawals"] == 0
+
+
+def test_the_recorder_listens_to_the_two_scales_where_they_are_published(make_node, tmp_path):
+    node = make_node(results_file=str(tmp_path / "episodes.csv"))
+
+    def load(name):
+        spec = importlib.util.spec_from_file_location(name, PKG / "scripts" / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    safety, baseline = load("handover_safety"), load("handover_baseline")
+    topics = {s.topic_name: s.msg_type.__name__ for s in node.subscriptions}
+
+    assert topics[safety.MPC_SCALE_TOPIC] == "Float64"
+    assert topics[baseline.SCALE_REQUEST_TOPIC] == "Float64"
+    assert topics[baseline.SCALE_REASON_TOPIC] == "String"

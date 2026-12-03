@@ -20,6 +20,7 @@ import importlib.util
 from pathlib import Path
 
 from launch.actions import DeclareLaunchArgument, EmitEvent, LogInfo, RegisterEventHandler
+from launch.conditions import IfCondition, UnlessCondition
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
@@ -41,6 +42,7 @@ reach = _load("wbmpc_reach_common")
 PERSON_NODE = "person_proxy"
 SAFETY_NODE = "handover_safety"
 BASELINE_NODE = "handover_baseline"
+WITHDRAWAL_EXECUTABLE = "handover_withdrawal.py"  # runs under BASELINE_NODE's name
 RECORDER_NODE = "handover_recorder"
 PERSON_MODEL, HAND_MODEL = "person_proxy", "person_hand"  # model names person_proxy.py moves
 FAULT_COUNT = 12
@@ -84,6 +86,9 @@ ARGUMENTS = (
     ("extend_from_occupied", "false", "true: whether the hand extends is drawn from the cue "
                                       "(person_proxy extend_prob_idle / _occupied)"),
     ("policy_weights", "", "policy.npz of a learned policy (empty: the rules of rule_version)"),
+    ("m_park", "0.0", "Stage 4: the contract's park margin (m), written to the row"),
+    ("poll_script", "", "Stage 4: JSON overrides of the monitor's poll "
+                        "(handover_withdrawal.py; empty: the measured poll)"),
 )
 HAND_SIDES = ("left", "right")
 # (name, default, choices, description); `rule_version:=1 scan_check:=off` is Stage 0.
@@ -92,6 +97,11 @@ CHOICE_ARGUMENTS = (
      "Rule version of the decisions (handover_rules_v2.py, handover_rules_v3.py)"),
     ("scan_check", "enforce", ["off", "observe", "enforce"],
      "handover_safety's check of /scan against the measured person"),
+    ("mechanism", "off", ["off", "P-M"],
+     "Stage 4: off runs handover_baseline.py, P-M runs handover_withdrawal.py (the monitor)"),
+    ("mpc_integration", "retarget_while_tracking",
+     ["retarget_while_tracking", "pause_retarget_resume"],
+     "Stage 4: how a withdrawal's first target reaches the MPC"),
 )
 
 
@@ -197,13 +207,39 @@ def safety_node(use_sim_time) -> Node:
                 }])
 
 
+def _monitored() -> PythonExpression:
+    return PythonExpression(["'", LaunchConfiguration("mechanism"), "' != 'off'"])
+
+
 def baseline_node(scene, use_sim_time) -> Node:
     """Return the rule baseline; the pick's values come from the scene (pick_place_nodes)."""
-    s = scenes.from_scene
     return Node(
         package="ranger_sim", executable="handover_baseline.py", name=BASELINE_NODE,
-        output="screen",
+        output="screen", condition=UnlessCondition(_monitored()),
+        parameters=[config_file(), _baseline_parameters(scene, use_sim_time)])
+
+
+def withdrawal_node(scene, use_sim_time) -> Node:
+    """
+    Return the baseline under the monitor (Stage 4), in the baseline's place and name.
+
+    Only one of the two runs: this one when `mechanism` is not off.
+    """
+    return Node(
+        package="ranger_sim", executable=WITHDRAWAL_EXECUTABLE, name=BASELINE_NODE,
+        output="screen", condition=IfCondition(_monitored()),
         parameters=[config_file(), {
+            **_baseline_parameters(scene, use_sim_time),
+            "mechanism": _typed("mechanism", str),
+            "m_park": _float("m_park"),
+            "mpc_integration": _typed("mpc_integration", str),
+            "poll_script": _typed("poll_script", str),
+        }])
+
+
+def _baseline_parameters(scene, use_sim_time) -> dict:
+    s = scenes.from_scene
+    return {
             "use_sim_time": use_sim_time,
             "execute": _typed("execute", bool),
             "use_nav": _typed("use_nav", bool),
@@ -221,8 +257,7 @@ def baseline_node(scene, use_sim_time) -> Node:
             "place_route": s(scene, "place_route"),
             "grasp_tcp": s(scene, "grasp_tcp"),
             "hover_tcp": s(scene, "hover_tcp"),
-        }],
-    )
+    }
 
 
 def recorder_node(scene, use_sim_time) -> Node:
@@ -240,6 +275,8 @@ def recorder_node(scene, use_sim_time) -> Node:
             "repetition": _typed("repetition", int),
             "attempt": _typed("attempt", int),
             "policy_weights": _typed("policy_weights", str),
+            "mechanism": _typed("mechanism", str),
+            "m_park": _float("m_park"),
             "object_name": scenes.from_scene(scene, "object_name", str),
         }],
     )
@@ -254,10 +291,10 @@ def mpc_node(scene, use_sim_time) -> Node:
 
 
 def handover_nodes(scene, use_sim_time) -> list[Node]:
-    """[person, safety, MPC, baseline, recorder]."""
+    """[person, safety, MPC, baseline, recorder, baseline under the monitor]."""
     return [person_node(scene, use_sim_time), safety_node(use_sim_time),
             mpc_node(scene, use_sim_time), baseline_node(scene, use_sim_time),
-            recorder_node(scene, use_sim_time)]
+            recorder_node(scene, use_sim_time), withdrawal_node(scene, use_sim_time)]
 
 
 def end_with_the_baseline(nodes: list[Node]) -> list[RegisterEventHandler]:
@@ -267,7 +304,7 @@ def end_with_the_baseline(nodes: list[Node]) -> list[RegisterEventHandler]:
     whole_body_mpc, person_proxy and the recorder spin until stopped; and a
     baseline without its safety layer must not go on.
     """
-    enders = {f"{name}.py" for name in (BASELINE_NODE, SAFETY_NODE)}
+    enders = {f"{name}.py" for name in (BASELINE_NODE, SAFETY_NODE)} | {WITHDRAWAL_EXECUTABLE}
     return [
         RegisterEventHandler(OnProcessExit(
             target_action=node,

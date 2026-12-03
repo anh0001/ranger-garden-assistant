@@ -38,6 +38,9 @@ DEFAULTS = {
     "attempt": "0",
     # Stage 1 (changed by design): the occupied cue and a learned policy's weights.
     "occupied": "false", "extend_from_occupied": "false", "policy_weights": "",
+    # Stage 4: off is the baseline as it was; the rest only reach handover_withdrawal.py.
+    "mechanism": "off", "m_park": "0.0", "mpc_integration": "retarget_while_tracking",
+    "poll_script": "",
 }
 
 
@@ -173,7 +176,8 @@ def test_the_launch_ends_with_the_baseline_or_the_safety_node():
                 and isinstance(e.event_handler, OnProcessExit)]
 
     targets = {h._OnActionEventBase__action_matcher.node_executable for h in handlers}
-    assert targets == {"handover_baseline.py", "handover_safety.py"}
+    assert targets == {"handover_baseline.py", "handover_safety.py",
+                       "handover_withdrawal.py"}
 
 
 # ---- every YAML key is a parameter its node declares ------------------------------------
@@ -227,7 +231,10 @@ def test_the_stage_0_5_arguments_reach_their_nodes_typed():
 
 
 @pytest.mark.parametrize("name, choices", [("rule_version", ["1", "2", "3", "4"]),
-                                           ("scan_check", ["off", "observe", "enforce"])])
+                                           ("scan_check", ["off", "observe", "enforce"]),
+                                           ("mechanism", ["off", "P-M"]),
+                                           ("mpc_integration", ["retarget_while_tracking",
+                                                                "pause_retarget_resume"])])
 def test_the_choice_arguments(name, choices):
     argument = next(e for e in _entities()
                     if isinstance(e, DeclareLaunchArgument) and e.name == name)
@@ -248,3 +255,58 @@ def test_the_stage_1_arguments_reach_their_nodes_typed():
     assert person["extend_from_occupied"] is True and recorder["extend_from_occupied"] is True
     assert baseline["policy_weights"] == "/tmp/p.npz" == recorder["policy_weights"]
     assert "occupied" not in baseline  # the baseline reads the measured flag only
+
+
+# ---- Stage 4: the baseline under the monitor ----------------------------------------------
+
+
+def _runs(node, context):
+    return node.condition is None or node.condition.evaluate(context)
+
+
+@pytest.mark.parametrize("mechanism, running", [("off", "handover_baseline.py"),
+                                                ("P-M", "handover_withdrawal.py")])
+def test_one_of_the_two_baselines_runs_under_the_baselines_name(mechanism, running):
+    entities = _entities()
+    context = _context(**{**_defaults(entities), "mechanism": mechanism})
+    both = [_node(entities, name) for name in ("handover_baseline.py",
+                                               "handover_withdrawal.py")]
+
+    assert [n.node_executable for n in both if _runs(n, context)] == [running]
+    assert {n._Node__node_name for n in both} == {"handover_baseline"}
+
+
+def test_the_stage_4_arguments_reach_the_monitored_baseline_and_the_recorder_typed():
+    entities = _entities()
+    script = '[{"field": "valid", "value": false, "clock": "delivery", "from": 1, "to": null}]'
+    context = _context(**{**_defaults(entities), "mechanism": "P-M", "m_park": "0",
+                          "mpc_integration": "pause_retarget_resume", "poll_script": script,
+                          "rule_version": "2", "execute": "true"})
+
+    monitored, files = _evaluated(_node(entities, "handover_withdrawal.py"), context)
+    plain, _ = _evaluated(_node(entities, "handover_baseline.py"), context)
+    recorder, _ = _evaluated(_node(entities, "handover_recorder.py"), context)
+
+    assert any(f.endswith("config/handover.yaml") for f in files)
+    assert monitored["m_park"] == 0.0 and isinstance(monitored["m_park"], float)
+    assert (monitored["mechanism"], monitored["mpc_integration"]) == (
+        "P-M", "pause_retarget_resume")
+    assert monitored["poll_script"] == script
+    # Everything the plain baseline gets, the monitored one gets too.
+    assert {k: monitored[k] for k in plain} == plain
+    assert "mechanism" not in plain
+    assert (recorder["mechanism"], recorder["m_park"]) == ("P-M", 0.0)
+
+
+def test_the_monitored_baseline_declares_the_configs_keys_and_its_own(ros):
+    config = yaml.safe_load(CONFIG.read_text())
+    values = {**config["/**"]["ros__parameters"],
+              **config["handover_baseline"]["ros__parameters"]}
+    node = _module("handover_withdrawal.py").HandoverWithdrawal(
+        parameter_overrides=[Parameter(key, value=value) for key, value in values.items()])
+    try:
+        assert sorted(key for key in values if not node.has_parameter(key)) == []
+        for key in ("mechanism", "m_park", "mpc_integration", "poll_script"):
+            assert node.has_parameter(key)
+    finally:
+        node.destroy_node()

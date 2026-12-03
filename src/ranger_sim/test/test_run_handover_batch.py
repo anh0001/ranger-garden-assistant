@@ -2,6 +2,7 @@
 
 import csv
 import importlib.util
+import json
 import math
 from pathlib import Path
 import subprocess
@@ -908,3 +909,164 @@ def test_a_linked_weights_file_keeps_the_name_it_was_given(monkeypatch, tmp_path
                        "--policy-weights", str(tmp_path / "stage1_seed4.npz")]) == 0
 
     assert f"policy_weights:={tmp_path / 'stage1_seed4.npz'}" in capsys.readouterr().out
+
+
+# ---- Stage 4: the baseline under the monitor ----------------------------------------------
+
+SCRIPT = '[{"field": "valid", "value": false, "clock": "delivery", "from": 1.0, "to": null}]'
+
+
+def test_an_episode_without_the_monitor_names_no_stage_4_argument():
+    contract = batch.contract_settings("off", 0.0, "retarget_while_tracking", "")
+    (episode, *_) = batch.select_episodes("baseline", 0, [0], 2, "enforce", contract=contract)
+
+    args = batch.launch_arguments(episode, Path("/tmp/r/episodes.csv"), use_nav=False)
+
+    assert episode["mechanism"] == "off"
+    assert not [a for a in args if a.startswith(("mechanism", "m_park", "mpc_", "poll_"))]
+    assert args == batch.launch_arguments(batch.select_episodes(
+        "baseline", 0, [0], 2, "enforce")[0], Path("/tmp/r/episodes.csv"), use_nav=False)
+
+
+def test_a_monitored_episode_names_its_stage_4_arguments():
+    contract = batch.contract_settings("P-M", 0.03, "pause_retarget_resume", SCRIPT)
+    (episode, *_) = batch.select_episodes("baseline", 0, [0], 2, "enforce", contract=contract)
+
+    args = batch.launch_arguments(episode, Path("/tmp/r/episodes.csv"), use_nav=False)
+
+    assert "mechanism:=P-M" in args and "m_park:=0.03" in args
+    assert "mpc_integration:=pause_retarget_resume" in args
+    assert f"poll_script:={SCRIPT}" in args and args[-1] == "results_file:=/tmp/r/episodes.csv"
+
+
+def test_a_monitored_episode_without_a_script_passes_none():
+    contract = batch.contract_settings("P-M", 0.0, "retarget_while_tracking", "")
+    (episode, *_) = batch.select_episodes("baseline", 0, [0], 2, "enforce", contract=contract)
+
+    args = batch.launch_arguments(episode, Path("/tmp/r/episodes.csv"), use_nav=False)
+
+    assert "m_park:=0" in args and not [a for a in args if a.startswith("poll_script")]
+
+
+@pytest.mark.parametrize("settings", [
+    ("off", 0.03, "retarget_while_tracking", ""),
+    ("off", 0.0, "pause_retarget_resume", ""),
+    ("off", 0.0, "retarget_while_tracking", SCRIPT),
+    ("P-M", -0.01, "retarget_while_tracking", ""),
+    ("P-M", 0.0, "retarget_while_tracking", "[{")])
+def test_a_stage_4_setting_that_cannot_be_run_is_refused(settings):
+    with pytest.raises(ValueError):
+        batch.contract_settings(*settings)
+
+
+def test_a_failed_row_carries_the_mechanism_and_the_margin():
+    contract = batch.contract_settings("P-M", 0.03, "retarget_while_tracking", "")
+    (episode, *_) = batch.select_episodes("baseline", 0, [0], 2, "enforce", contract=contract)
+
+    row = batch.episode_row(episode, "bringup_failed")
+    plain = batch.episode_row(batch.baseline_episodes(0)[0], "bringup_failed")
+
+    assert (row["mechanism"], row["m_park"]) == ("P-M", 0.03)
+    assert (plain["mechanism"], plain["m_park"]) == ("off", 0.0)
+
+
+def test_the_dry_run_prints_the_monitored_command(capsys):
+    assert batch.main(["--dry-run", "--only", "0", "--rule-version", "2", "--mechanism", "P-M",
+                       "--poll-script", SCRIPT]) == 0
+
+    out = capsys.readouterr().out
+    assert "mechanism:=P-M" in out and f"poll_script:={SCRIPT}" in out
+
+
+def test_a_margin_without_the_monitor_ends_the_run_before_any_episode():
+    with pytest.raises(SystemExit):
+        batch.main(["--dry-run", "--m-park", "0.03"])
+
+
+# ---- Stage 4: the set of the gate G0 ------------------------------------------------------
+
+
+def _g0():
+    return batch.g0_episodes(0)
+
+
+def test_g0_is_twelve_scripted_withdrawals_and_four_interruption_checks():
+    episodes = _g0()
+    baseline = {e["episode_id"]: e for e in batch.baseline_episodes(0)}
+
+    assert [e["episode_id"] for e in episodes] == list(range(16))
+    assert [e["condition"] for e in episodes] == [32] * 3 + [33] * 3 + [20] * 3 + [24] * 3 \
+        + [0] * 4
+    assert 12 not in {e["condition"] for e in episodes}  # spent on the dry episode
+    for episode in episodes:
+        source = baseline[episode["condition"]]
+        for key in ("seed", "facing_yaw", "hand_side", "hand_extends", "reaction_delay",
+                    "facing_change", "faults"):
+            assert episode[key] == source[key]
+        assert source["hand_extends"]  # an offer, not a set-down
+
+
+def test_g0_requests_early_in_the_middle_and_late_and_holds_valid_until_then():
+    early, middle, late = (json.loads(e["poll_script"]) for e in _g0()[3:6])  # condition 33
+    hold = {"field": "valid", "value": True, "clock": "delivery", "from": 0.0, "to": None}
+
+    assert early == [hold, {"field": "valid", "value": False, "clock": "delivery",
+                            "from": 1.0, "to": None}]
+    assert middle == [hold, {"field": "valid", "value": False, "clock": "delivery",
+                             "from": 3.0, "to": None}]
+    assert late == [hold, {"field": "valid", "value": False, "clock": "reached",
+                           "from": 0.3, "to": None}]
+
+
+def test_two_of_g0s_withdrawals_start_from_a_governor_pause():
+    paused = [e for e in _g0() if any(o["field"] == "pause"
+                                      for o in json.loads(e["poll_script"]))]
+
+    assert [(e["episode_id"], e["condition"]) for e in paused] == [(1, 32), (7, 20)]
+    for episode in paused:
+        pause = next(o for o in json.loads(episode["poll_script"]) if o["field"] == "pause")
+        assert pause == {"field": "pause", "value": True, "clock": "delivery", "from": 2.0,
+                         "to": None}
+        assert "from a pause" in episode["label"]
+
+
+def test_g0s_interruption_checks_cancel_on_the_clock_of_their_leg():
+    checks = [json.loads(e["poll_script"]) for e in _g0()[12:]]
+
+    assert [(s[2]["clock"], s[2]["from"], s[2]["to"]) for s in checks] == [
+        ("HAND_BACK", 1.0, 3.0), ("BASE_BACK", 1.0, 3.0), ("CARRY", 0.5, 4.5),
+        ("BASE_BACK", 1.0, 5.0)]
+    for script in checks:
+        assert script[1] == {"field": "valid", "value": False, "clock": "delivery",
+                             "from": 3.0, "to": None}
+        assert [o["field"] for o in script[2:]] == ["pre_free", "recoverable"]
+        assert script[2]["value"] is False and script[3]["value"] is False
+        assert (script[3]["clock"], script[3]["from"], script[3]["to"]) == (
+            script[2]["clock"], script[2]["from"], script[2]["to"])
+        # The hold ends before ABORT_WAIT would give up (5 s).
+        assert script[2]["to"] - script[2]["from"] < 5.0
+
+
+def test_every_g0_script_is_one_the_driver_accepts():
+    spec = importlib.util.spec_from_file_location(
+        "handover_withdrawal", PKG / "scripts" / "handover_withdrawal.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+
+    for episode in _g0():
+        assert driver.parse_script(episode["poll_script"])
+
+
+def test_a_g0_episode_keeps_its_own_script_through_the_runs_settings():
+    contract = batch.contract_settings("P-M", 0.0, "retarget_while_tracking", "")
+    episodes = batch.select_episodes("g0", 0, [0], 2, "enforce", contract=contract)
+
+    assert [e["poll_script"] for e in episodes] == [e["poll_script"] for e in _g0()]
+    args = batch.launch_arguments(episodes[2], Path("/tmp/r/episodes.csv"), use_nav=False)
+    assert f"poll_script:={episodes[2]['poll_script']}" in args and "mechanism:=P-M" in args
+
+
+@pytest.mark.parametrize("extra", [[], ["--mechanism", "P-M", "--poll-script", SCRIPT]])
+def test_g0_needs_the_monitor_and_no_script_of_the_runs(extra):
+    with pytest.raises(SystemExit):
+        batch.main(["--dry-run", "--set", "g0", "--rule-version", "2", *extra])

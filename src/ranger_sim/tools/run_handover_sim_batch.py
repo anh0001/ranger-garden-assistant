@@ -19,6 +19,10 @@ Sets:
   B_fast, B_slow, B_slow_limit  set B with only the reaction delay window replaced
             (HELD_OUT_DELAYS: [0.0, 0.4], [4.5, 6.5], [6.0, 8.0] s; trained delays lie
             in [0.5, 4.0] s): Stage 2's held-out sets; B_slow_limit is a patience test
+  D, C, C_turn  handover_turn_sets.py (Stage 4): the training distribution with the
+            exogenous turn. D (500) is for development; C and C_turn (1000 each) are
+            the confirmation sets, opened once after the selected method is frozen:
+            they are refused without --open-confirmation
 Deciders (--decisions): rule1 (handover_core.RuleDecisions), rule2
   (handover_rules_v2.RuleDecisionsV2), rule3, rule4 (handover_rules_v3.py),
   policy:<policy.npz> (handover_policy.PolicyDecisions; the row's policy column is
@@ -28,6 +32,10 @@ Deciders (--decisions): rule1 (handover_core.RuleDecisions), rule2
   --offer-lock hand | hand_and_place (Stage 2b; a policy only, default off): the policy's
   waiting mask (handover_policy.wait_mask). A locked run needs a --label with the variant
   before the seed (stage1b_lock_seed1, stage1b_lockplace_seed1); an unlocked one may not.
+  --mechanism off | P0 | P-A | P-M | P-AM and --m-park <m> (Stage 4, any decider, default
+  off and 0): the commitment contract (handover_commitment.py) the episodes run under,
+  written to every row (mechanism, m_park) and to run.json. A contract replaces the
+  offer lock: the two together are refused.
 
 Each episode is scripts/handover_episode.py's run_episode with the decider,
 the row goes to <out>/episodes.csv in the recorder's columns (an existing
@@ -69,6 +77,8 @@ sim = _load("handover_episode", PKG / "scripts" / "handover_episode.py")
 rules_v3 = _load("handover_rules_v3", PKG / "scripts" / "handover_rules_v3.py")
 policy = _load("handover_policy", PKG / "scripts" / "handover_policy.py")
 envs = _load("handover_env", PKG / "scripts" / "handover_env.py")  # set B (no gymnasium needed)
+contract_sim = _load("handover_contract_episode", PKG / "scripts" / "handover_contract_episode.py")
+turn_sets = _load("handover_turn_sets", PKG / "scripts" / "handover_turn_sets.py")
 batch = _load("run_handover_batch", PKG / "tools" / "run_handover_batch.py")
 core, rules_v2 = sim.core, sim.rules_v2
 person_model, metrics_model = sim.person_model, sim.metrics_model
@@ -81,7 +91,9 @@ SET_A, SET_A_STRESS, SET_A_REPETITIONS = "A", "A_stress", (0, 1, 2)
 # [0.5, 4.0] s; B_slow_limit reaches the patience limits (a take needs about the delay
 # plus 1.3 s, under take_timeout_sec 10 s).
 HELD_OUT_DELAYS = {"B_fast": (0.0, 0.4), "B_slow": (4.5, 6.5), "B_slow_limit": (6.0, 8.0)}
-SETS = ("baseline", SET_A, SET_A_STRESS, "B", *HELD_OUT_DELAYS)
+SETS = ("baseline", SET_A, SET_A_STRESS, "B", *HELD_OUT_DELAYS, *turn_sets.TURN_SETS)
+commitment = contract_sim.cc
+NO_CONTRACT = commitment.Contract()
 POLICY_RULE_VERSION = 2  # a policy keeps version 2's speed scale and route
 # Stage 2b: a locked policy's family carries its variant before "_seed" (family_of cuts there).
 LOCK_FAMILY_SUFFIX = {policy.OFFER_LOCK_HAND: "_lock",
@@ -192,11 +204,12 @@ def spec_of_episode(episode: dict, rule_version: int, occupied: bool = False,
                            info=metrics_model.check_info(info))
 
 
-def _for_decider(spec, decider: str, label: Optional[str] = None):
-    """`spec` with the decider's rule version and policy name (or `label`) in its row."""
+def _for_decider(spec, decider: str, label: Optional[str] = None, contract=NO_CONTRACT):
+    """`spec` with the decider's rule version, policy name (or `label`) and contract."""
     version = RULE_VERSION_OF.get(decider, POLICY_RULE_VERSION)
     info = dataclasses.replace(spec.info, rule_version=version,
-                               policy=row_label(decider, label))
+                               policy=row_label(decider, label),
+                               mechanism=contract.mechanism, m_park=contract.m_park)
     return dataclasses.replace(spec, info=info)
 
 
@@ -210,9 +223,11 @@ def with_delay(spec, band: tuple[float, float], test_set: str):
 
 def select_specs(set_name: str, decider: str, repetitions: Optional[list[int]] = None,
                  seed: int = 0, only: Optional[list[int]] = None,
-                 label: Optional[str] = None) -> list:
+                 label: Optional[str] = None, contract=NO_CONTRACT) -> list:
     """
     Return the specs of a set for `decider`'s rows (`label`: a policy's row name).
+
+    D, C, C_turn: handover_turn_sets.turn_set(). `contract` goes into every row.
 
     baseline: the 34 conditions per repetition (default [0]); A: the 34
     conditions x repetitions 0, 1, 2 with the flag that agrees with the hand
@@ -234,9 +249,11 @@ def select_specs(set_name: str, decider: str, repetitions: Optional[list[int]] =
     elif set_name in HELD_OUT_DELAYS:
         specs = [with_delay(spec, HELD_OUT_DELAYS[set_name], set_name)
                  for spec in envs.test_set_b()]
+    elif set_name in turn_sets.TURN_SETS:
+        specs = turn_sets.turn_set(set_name)
     else:
         raise ValueError(f"unknown set '{set_name}': one of {list(SETS)}")
-    return [_for_decider(spec, decider, label) for spec in specs
+    return [_for_decider(spec, decider, label, contract) for spec in specs
             if only is None or spec.info.episode_id in only]
 
 
@@ -260,15 +277,16 @@ def analyze():
     return _load("analyze_handover_results", PKG / "tools" / "analyze_handover_results.py")
 
 
-def play(spec, decider: str, timing=None, factory: Optional[Callable] = None) -> dict:
+def play(spec, decider: str, timing=None, factory: Optional[Callable] = None,
+         contract=NO_CONTRACT) -> dict:
     """Play one spec with a fresh decider (from `factory` if given); its row, with feasible."""
-    row = sim.run_episode(spec, factory or decisions_factory(decider), CFG,
-                          timing or sim.SimTiming())
+    row = contract_sim.run_episode(spec, factory or decisions_factory(decider), CFG,
+                                   timing or sim.SimTiming(), contract)
     return {**row, "feasible": int(feasible(spec, row))}
 
 
 def run_specs(specs: list, decider: str, jobs: int = 1, timing=None,
-              offer_lock: str = policy.OFFER_LOCK_OFF) -> list[dict]:
+              offer_lock: str = policy.OFFER_LOCK_OFF, contract=NO_CONTRACT) -> list[dict]:
     """
     Play every spec; return the rows in the specs' order.
 
@@ -279,14 +297,14 @@ def run_specs(specs: list, decider: str, jobs: int = 1, timing=None,
     # A policy file is read once, before any fork; the lock is in this factory.
     factory = decisions_factory(decider, offer_lock)
     if jobs <= 1 or len(specs) <= 1:
-        return [play(spec, decider, timing, factory) for spec in specs]
+        return [play(spec, decider, timing, factory, contract) for spec in specs]
     context = multiprocessing.get_context("fork")
     results = context.Queue()
 
     def work(first: int) -> None:
         for index in range(first, len(specs), jobs):
             try:
-                results.put((index, play(specs[index], decider, timing, factory)))
+                results.put((index, play(specs[index], decider, timing, factory, contract)))
             except Exception as error:  # reported by the parent, never swallowed
                 results.put((index, f"{type(error).__name__}: {error}"))
 
@@ -325,15 +343,44 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--offer-lock", choices=policy.OFFER_LOCKS,
                         default=policy.OFFER_LOCK_OFF,
                         help="a policy's waiting mask (Stage 2b; default off)")
+    parser.add_argument("--mechanism", choices=commitment.MECHANISMS,
+                        default=commitment.MECHANISM_OFF,
+                        help="the commitment contract (Stage 4; default off)")
+    parser.add_argument("--m-park", type=float, default=0.0,
+                        help="the contract's margin in m (0, 0.03 or 0.07; default 0)")
+    parser.add_argument("--open-confirmation", action="store_true",
+                        help="play set C or C_turn (once, after the freeze)")
     parser.add_argument("--out", type=Path, required=True, help="result directory")
     return parser
+
+
+def contract_of(args: argparse.Namespace):
+    """
+    Return the run's Contract; ValueError for a combination that is refused.
+
+    A margin without a mechanism, a margin outside the pre-stated candidates, a
+    contract together with an offer lock, and a confirmation set without
+    --open-confirmation are refused.
+    """
+    contract = commitment.Contract(args.mechanism, args.m_park)
+    if not contract.protocol and contract.m_park:
+        raise ValueError("--m-park needs a --mechanism other than off")
+    if contract.m_park not in commitment.MARGINS_M:
+        raise ValueError(f"--m-park must be one of {list(commitment.MARGINS_M)}, "
+                         f"got {contract.m_park}")
+    if contract.protocol and args.offer_lock != policy.OFFER_LOCK_OFF:
+        raise ValueError("--mechanism replaces --offer-lock: give one of them")
+    if args.set in turn_sets.CONFIRMATION_SETS and not args.open_confirmation:
+        raise ValueError(f"set {args.set} is a confirmation set, opened once after the "
+                         f"freeze: pass --open-confirmation to play it")
+    return contract
 
 
 def run_record(args: argparse.Namespace, episodes: int) -> dict:
     """Return run.json's content: the set, the decider, the label, the lock, the weights."""
     record = {"set": args.set, "decisions": args.decisions,
               "label": row_label(args.decisions, args.label), "offer_lock": args.offer_lock,
-              "episodes": episodes}
+              "mechanism": args.mechanism, "m_park": args.m_park, "episodes": episodes}
     if args.decisions.startswith(POLICY_PREFIX):
         weights = Path(args.decisions[len(POLICY_PREFIX):]).expanduser()
         record["weights_sha256"] = hashlib.sha256(weights.read_bytes()).hexdigest()
@@ -348,14 +395,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     decisions_factory(args.decisions, args.offer_lock)  # a bad decider fails before any episode
     row_label(args.decisions, args.label)  # so does a bad label
     check_lock(args.decisions, args.label, args.offer_lock)  # and a lock its label hides
+    try:
+        contract = contract_of(args)  # and a contract that is refused
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     out = args.out.expanduser()
     results = out / RESULTS_NAME
     if results.exists() and results.stat().st_size > 0:
         raise SystemExit(f"{results} exists: write each run to a fresh --out directory")
     specs = select_specs(args.set, args.decisions, args.repetitions, args.seed, args.only,
-                         args.label)
+                         args.label, contract)
     started = time.time()
-    rows = run_specs(specs, args.decisions, args.jobs, offer_lock=args.offer_lock)
+    rows = run_specs(specs, args.decisions, args.jobs, offer_lock=args.offer_lock,
+                     contract=contract)
     for row in rows:
         metrics_model.write_row(results, row)
     out.mkdir(parents=True, exist_ok=True)
