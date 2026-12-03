@@ -529,6 +529,34 @@ episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
       so a miss in 12 episodes is possible; the tool goes on by up to 19 mm after an
       early or middle request (reported, not gated).
 
+30. **G0 was run and failed on both routes (2026-12-03, commit d5adc1b; the note's
+    checksum unchanged).** Judged by `tools/judge_handover_g0.py`, written and tested
+    before the first episode; the verdicts are in `judgement.txt` of
+    `~/.ros/handover_results/stage4_g0/<route>`. Nothing was tuned or re-run.
+    - `retarget_while_tracking` (R007): hard failure. 7 of the 12 withdrawals meet all
+      four conditions (latency 0.40 to 0.88 s, request to `returned` 6.6 to 11.8 s). Not
+      met: episodes 1 and 8, `returned` after 18.9 s and 19.6 s (the 15 s timeout fell in
+      BASE_BACK and a second request finished it; in episode 1 the base did not move for
+      7.7 s of BASE_BACK, cause not known; in episode 8 HAND_BACK and CARRY had taken
+      7.9 s); episode 2, latency 1.02 s; episode 3, bringup failed in both attempts;
+      episodes 4 and 5, `no_standoff`, so no request.
+    - `pause_retarget_resume` (R008): hard failure. None of the 12 meets all conditions:
+      latency 1.03 to 1.72 s in 7 of the 9 with a request; in the two pause episodes the
+      requested scale is not above 0 within 0.2 s of the first leg's start; episode 8
+      `returned` after 19.8 s; episodes 3, 4, 5 `no_standoff`.
+    - On both routes: the four interruption checks are met; no hard-layer stop, the
+      violation columns 0, the scale at the MPC never above the requested one;
+      `dc_G0_max` 0.0175 m and 0.0195 m.
+    - **Condition 33 was an error in G0's design, not a finding about the method.** Under
+      rule 2 it ends `no_standoff` in every earlier stage (0.5, 1, 1b, 2, 2b); this was not
+      checked when the conditions were chosen. With it, G0 as written could not pass on
+      either route, so the failure of episodes 3 to 5 says nothing about the withdrawal.
+    - What the other episodes say: on `retarget_while_tracking` the withdrawal runs
+      above the unchanged MPC without the hard layer acting, with two measured defects
+      (the 15 s completion in 2 of 9, one latency of 1.02 s). By the note's reading the
+      method as proposed stops here; the next step is the user's decision. The fit and
+      check of R010a are not run on these data without that decision.
+
 ## Final Checklist
 
 - [x] Main paper tables are covered (Tables 1 to 5)
