@@ -604,6 +604,25 @@ episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
       and the second gate's criteria, conditions and scripts, are not changed because of
       their numbers; a miss that is a design choice goes to the user; they are not gate
       data and are reported whatever they are. Data: `~/.ros/handover_results/stage4_dry4`.
+    - **Results of the dry check (2026-12-04, commit `7ec9793`; not gate data).** Both
+      ended `withdrawn`, one request, no hard-layer stop, violation columns 0, the scale
+      at the MPC never above the requested one.
+
+      | Request | MPC at the request | Latency (10 mm) | HAND_BACK | CARRY | BASE_BACK (its budget) | Request to RETURNED | Tool went on by | Footprint clearance, request to smallest |
+      |---|---|---|---|---|---|---|---|---|
+      | middle (3.0 s) | TRACKING | 0.65 s | 4.32 s | 2.58 s | 2.07 s (3.5 s) | 9.0 s | 17 mm | 0.666 to 0.660 m |
+      | late (0.3 s after the reach) | REACHED | 0.34 s | 4.26 s | 2.82 s | 2.70 s (4.1 s) | 9.8 s | 0 mm | 0.613 to 0.613 m |
+
+      No bug was found; nothing was changed after them. The late latency (0.34 s) was
+      0.83 to 1.02 s in G0. BASE_BACK's margin under its budget was 1.4 s; both routes
+      had one leg, so a via-point retreat has not been run with the new code.
+    - **The second gate.** Set `g0b` (conditions 32, 8, 20, 29, and 0 for the
+      interruption checks), judged by `judge_handover_g0.py --note g0b`, both built and
+      unit-tested before the note. The note is `refine-logs/G0B_PRESTATED.md`, a
+      **draft waiting for the user's approval** (R033): four choices are left to the
+      user in its last section, among them the stop rule (after a hard failure of G0b
+      there is no third gate for this mechanism). No G0b episode runs before the
+      approval and the checksum (R034).
 
 ## Final Checklist
 
