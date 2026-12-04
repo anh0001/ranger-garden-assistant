@@ -50,7 +50,6 @@ Events for the recorder and the bag, on ~/withdrawal (std_msgs/String, JSON):
 Simulation only. See refine-logs/FINAL_PROPOSAL.md, "The withdrawal".
 """
 
-import dataclasses
 import importlib.util
 import json
 import math
@@ -90,13 +89,13 @@ HAND_BACK_TOLERANCE_M = 0.02
 # the tolerance, and a request made at REACHED moved the tool only after that (G0).
 HAND_BACK_LEAD_M = 0.02
 CARRY_TOLERANCE_RAD = 0.05
-POLL_FIELDS = ("valid", "recoverable", "pre_free")
-PAUSE_FIELD = "pause"
-# delivery: the delivery answer; reached: the reach ended and the wait for the take began
-# (a request "late in the reach" is timed from it); request: the first request; a leg: its
-# first start.
-CLOCK_DELIVERY, CLOCK_REACHED, CLOCK_REQUEST = "delivery", "reached", "request"
-CLOCKS = (CLOCK_DELIVERY, CLOCK_REACHED, CLOCK_REQUEST, *cc.LEGS)
+# The poll script is the kinematic episode's too: one parser, one set of clocks.
+POLL_FIELDS, PAUSE_FIELD = contract_sim.POLL_FIELDS, contract_sim.PAUSE_FIELD
+CLOCK_DELIVERY, CLOCK_REACHED, CLOCK_REQUEST = (
+    contract_sim.CLOCK_DELIVERY, contract_sim.CLOCK_REACHED, contract_sim.CLOCK_REQUEST)
+CLOCKS = contract_sim.CLOCKS
+Override, parse_script, overridden = (
+    contract_sim.Override, contract_sim.parse_script, contract_sim.overridden)
 
 
 class _Invalidated(Exception):
@@ -105,64 +104,6 @@ class _Invalidated(Exception):
 
 class _LegEnded(Exception):
     """The monitor changed its state during BASE_BACK: the leg ends."""
-
-
-@dataclasses.dataclass(frozen=True)
-class Override:
-    """One line of poll_script: `field` reads `value` while `clock` is in [start, end)."""
-
-    field: str
-    value: bool
-    clock: str
-    start: float
-    end: Optional[float] = None
-
-    def holds(self, clocks: dict, now: float) -> bool:
-        began = clocks.get(self.clock)
-        if began is None:
-            return False
-        t = now - began
-        return t >= self.start and (self.end is None or t < self.end)
-
-
-def _time(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def parse_script(text: str) -> tuple[Override, ...]:
-    """Return poll_script's overrides; ValueError for a malformed script."""
-    if not text.strip():
-        return ()
-    try:
-        lines = json.loads(text)
-    except json.JSONDecodeError as error:
-        raise ValueError(f"poll_script is not JSON: {error}") from error
-    if not isinstance(lines, list):
-        raise ValueError("poll_script must be a JSON list")
-    overrides = []
-    for line in lines:
-        if not isinstance(line, dict) or set(line) - {"field", "value", "clock", "from", "to"}:
-            raise ValueError(f"poll_script: not an override: {line!r}")
-        field, clock = line.get("field"), line.get("clock")
-        if field not in (*POLL_FIELDS, PAUSE_FIELD):
-            raise ValueError(f"poll_script: unknown field {field!r}")
-        if clock not in CLOCKS:
-            raise ValueError(f"poll_script: unknown clock {clock!r} (one of {list(CLOCKS)})")
-        if not isinstance(line.get("value"), bool):
-            raise ValueError(f"poll_script: value must be true or false: {line!r}")
-        start, end = line.get("from"), line.get("to")
-        if not _time(start) or start < 0.0:
-            raise ValueError(f"poll_script: from must be a time >= 0: {line!r}")
-        if end is not None and (not _time(end) or end <= start):
-            raise ValueError(f"poll_script: to must be null or after from: {line!r}")
-        overrides.append(Override(field, line["value"], clock, float(start),
-                                  None if end is None else float(end)))
-    return tuple(overrides)
-
-
-def overridden(overrides: tuple, clocks: dict, now: float) -> dict:
-    """Return {field: value} of the overrides that hold now (a later line wins)."""
-    return {o.field: o.value for o in overrides if o.holds(clocks, now)}
 
 
 class HandoverWithdrawal(base.HandoverBaseline):

@@ -518,3 +518,8 @@ def test_a_hand_that_never_comes_back_times_out_twice_and_aborts(driven):
 def test_a_bad_parameter_is_refused_at_start(driven, parameters):
     with pytest.raises(ValueError):
         driven(**parameters)
+
+
+def test_the_kinematic_slide_is_short_by_the_drivers_lead_and_tolerance():
+    assert wd.contract_sim.HAND_BACK_SHORT_M == pytest.approx(
+        wd.HAND_BACK_LEAD_M + wd.HAND_BACK_TOLERANCE_M)

@@ -24,8 +24,15 @@ admitted standoffs only and its answer is coerced (handover_commitment.coerce).
 
 What the simulator does not model, and how it is read here:
   * The withdrawal is three durations and a scripted base leg. Its durations are
-    WithdrawalTiming: until G0's calibration they are the baseline retreat's
-    constants (UNFITTED), so no kinematic number about a withdrawal is a result.
+    WithdrawalTiming (the form of refine-logs/R010A_PRESTATED.md): a latency by
+    whether the request finds the reach in motion, a slide whose length is what
+    the reach had advanced, a settling time, a carry time. default_withdrawal()
+    is the baseline retreat's constants (UNFITTED): with it no kinematic number
+    about a withdrawal is a result. tools/fit_handover_withdrawal.py fits them.
+  * A poll script (handover_withdrawal's overrides, for the calibration's
+    counterparts of Gazebo's scripted episodes) forces what a poll measures on
+    the clocks `delivery`, `reached`, `request` and each leg's; its `pause`
+    holds the reach without a hard-layer stop.
   * A hard-layer stop is a held tick, not an outcome: the monitor defers on a
     tick whose measured clearance is under stop_distance (the hard layer keeps
     the last word), and only the scripted base leg reports one during a
@@ -38,6 +45,7 @@ Pure: no rclpy, no numpy; loads its siblings by path. Simulation only.
 
 import dataclasses
 import importlib.util
+import json
 import math
 from pathlib import Path
 from typing import Generator, Optional
@@ -67,21 +75,135 @@ class _Invalidated(Exception):
     """The reach was ended by the continuation (raised from a tick, caught in _deliver)."""
 
 
+# What the slide's commanded travel is short of the retreat distance: handover_withdrawal's
+# HAND_BACK_LEAD_M plus HAND_BACK_TOLERANCE_M (a test keeps the three equal).
+HAND_BACK_SHORT_M = 0.04
+MOVING, STILL = "moving", "still"
+POLL_FIELDS = ("valid", "recoverable", "pre_free")
+PAUSE_FIELD = "pause"
+# delivery: the delivery answer; reached: the reach ended and the wait for the take began
+# (a request "late in the reach" is timed from it); request: the first request; a leg: its
+# first start.
+CLOCK_DELIVERY, CLOCK_REACHED, CLOCK_REQUEST = "delivery", "reached", "request"
+CLOCKS = (CLOCK_DELIVERY, CLOCK_REACHED, CLOCK_REQUEST, *cc.LEGS)
+
+
+@dataclasses.dataclass(frozen=True)
+class Override:
+    """One line of poll_script: `field` reads `value` while `clock` is in [start, end)."""
+
+    field: str
+    value: bool
+    clock: str
+    start: float
+    end: Optional[float] = None
+
+    def holds(self, clocks: dict, now: float) -> bool:
+        began = clocks.get(self.clock)
+        if began is None:
+            return False
+        t = now - began
+        return t >= self.start and (self.end is None or t < self.end)
+
+
+def _time(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def parse_script(text: str) -> tuple[Override, ...]:
+    """Return poll_script's overrides; ValueError for a malformed script."""
+    if not text.strip():
+        return ()
+    try:
+        lines = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"poll_script is not JSON: {error}") from error
+    if not isinstance(lines, list):
+        raise ValueError("poll_script must be a JSON list")
+    overrides = []
+    for line in lines:
+        if not isinstance(line, dict) or set(line) - {"field", "value", "clock", "from", "to"}:
+            raise ValueError(f"poll_script: not an override: {line!r}")
+        field, clock = line.get("field"), line.get("clock")
+        if field not in (*POLL_FIELDS, PAUSE_FIELD):
+            raise ValueError(f"poll_script: unknown field {field!r}")
+        if clock not in CLOCKS:
+            raise ValueError(f"poll_script: unknown clock {clock!r} (one of {list(CLOCKS)})")
+        if not isinstance(line.get("value"), bool):
+            raise ValueError(f"poll_script: value must be true or false: {line!r}")
+        start, end = line.get("from"), line.get("to")
+        if not _time(start) or start < 0.0:
+            raise ValueError(f"poll_script: from must be a time >= 0: {line!r}")
+        if end is not None and (not _time(end) or end <= start):
+            raise ValueError(f"poll_script: to must be null or after from: {line!r}")
+        overrides.append(Override(field, line["value"], clock, float(start),
+                                  None if end is None else float(end)))
+    return tuple(overrides)
+
+
+def overridden(overrides: tuple, clocks: dict, now: float) -> dict:
+    """Return {field: value} of the overrides that hold now (a later line wins)."""
+    return {o.field: o.value for o in overrides if o.holds(clocks, now)}
+
+
 @dataclasses.dataclass(frozen=True)
 class WithdrawalTiming:
-    """The kinematic withdrawal's durations. UNFITTED until G0's calibration (M2)."""
+    """The kinematic withdrawal's durations (the form of refine-logs/R010A_PRESTATED.md)."""
 
-    latency_sec: float  # the request -> the hand's first motion away
-    hand_back_sec: float  # the slide back along the approach
+    latency_moving_sec: float  # the request -> the hand's first motion away, reach in motion
+    latency_still_sec: float  # the same with the tool at rest (reach ended, or paused)
+    hand_back_settle_sec: float  # HAND_BACK beyond the latency and the slide (may be < 0)
+    advance_rate_mps: float  # the tool's advance per second of reach; inf: always a full slide
     carry_sec: float  # the planned arm motion to the carry pose
+
+    def latency(self, moving: bool) -> float:
+        return self.latency_moving_sec if moving else self.latency_still_sec
+
+    def advance(self, motion_sec: float, reached: bool) -> float:
+        """What the reach advanced after `motion_sec` in motion, at most the retreat distance."""
+        if reached or math.isinf(self.advance_rate_mps):
+            return sim.RETREAT_DISTANCE_M
+        return min(sim.RETREAT_DISTANCE_M, self.advance_rate_mps * max(0.0, motion_sec))
+
+    def hand_back(self, moving: bool, motion_sec: float, reached: bool) -> float:
+        """HAND_BACK: the latency, the slide and the settling; never under the latency."""
+        latency = self.latency(moving)
+        slide = slide_sec(self.advance(motion_sec, reached))
+        return max(latency, latency + slide + self.hand_back_settle_sec)
+
+
+def slide_sec(advanced_m: float) -> float:
+    """The slide's time for a reach that advanced `advanced_m` (the driver's cap and lead)."""
+    travel = min(sim.RETREAT_DISTANCE_M, advanced_m) - HAND_BACK_SHORT_M
+    return max(0.0, travel) / sim.RETREAT_SPEED_MPS
 
 
 def default_withdrawal(timing: "sim.SimTiming") -> WithdrawalTiming:
     """Return the baseline retreat's constants as the withdrawal's (a placeholder)."""
+    full = sim.RETREAT_DISTANCE_M / sim.RETREAT_SPEED_MPS
     return WithdrawalTiming(
-        latency_sec=timing.back_off_overhead_sec,
-        hand_back_sec=sim.RETREAT_DISTANCE_M / sim.RETREAT_SPEED_MPS,
+        latency_moving_sec=timing.back_off_overhead_sec,
+        latency_still_sec=timing.back_off_overhead_sec,
+        hand_back_settle_sec=full - slide_sec(sim.RETREAT_DISTANCE_M),
+        advance_rate_mps=math.inf,
         carry_sec=timing.hand_back_sec + timing.carry_sec)
+
+
+WITHDRAWAL_KEYS = tuple(f.name for f in dataclasses.fields(WithdrawalTiming))
+
+
+def withdrawal_from_values(values: dict) -> WithdrawalTiming:
+    """Return the checked WithdrawalTiming of a fitted mapping; ValueError naming the bad key."""
+    unknown, missing = sorted(set(values) - set(WITHDRAWAL_KEYS)), \
+        sorted(set(WITHDRAWAL_KEYS) - set(values))
+    if unknown or missing:
+        raise ValueError(f"withdrawal timing: unknown {unknown}, missing {missing}")
+    for key, value in values.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or math.isnan(value):
+            raise ValueError(f"{key} must be a number, got {value!r}")
+        if key != "hand_back_settle_sec" and value < 0.0:
+            raise ValueError(f"{key} must not be negative, got {value}")
+    return WithdrawalTiming(**{key: float(values[key]) for key in WITHDRAWAL_KEYS})
 
 
 def predict_park(base: Pose2D, standoff: core.Standoff, person: core.PersonState, kind: str,
@@ -106,9 +228,16 @@ class ContractEpisode(sim.KinematicEpisode):
 
     def __init__(self, spec, cfg, motion, timing=sim.SimTiming(),
                  contract: "cc.Contract" = cc.Contract(),
-                 withdrawal: Optional[WithdrawalTiming] = None) -> None:
+                 withdrawal: Optional[WithdrawalTiming] = None, script: tuple = ()) -> None:
         self.contract = contract
         self._w = withdrawal or default_withdrawal(timing)
+        # The poll script: objects with field, value and holds(clocks, now).
+        self._poll_script, self._clocks = tuple(script), {}
+        self._pause = self._reached = False
+        self._paused_sec = 0.0
+        self.withdrawals: list[dict] = []  # one per request: times, legs, smallest clearance
+        self._leg_open: Optional[tuple] = None
+        self._hand_back_sec = 0.0
         self.refreshes = 0
         self._blocked = self._refresh = self._watch = False
         self._commitment: Optional["cc.Commitment"] = None
@@ -217,21 +346,38 @@ class ContractEpisode(sim.KinematicEpisode):
         person, m_park = self.measured, self.contract.m_park
         pre = self.standoff.pre_pose
         if hard_stop is None:
-            clearance = core.footprint_clearance(self.base, self.cfg.footprint, person, self.cfg)
-            hard_stop = clearance < self.cfg.stop_distance
+            hard_stop = self._clearance() < self.cfg.stop_distance
+        values = {
+            "valid": cc.valid(self._commitment, person, self.cfg, m_park),
+            "recoverable": cc.recoverable(self.base, pre, person, self.cfg),
+            "pre_free": route_found and cc.pre_standoff_free(pre, person, self.cfg),
+        }
+        forced = overridden(self._poll_script, self._clocks, self.now)
+        values.update({k: v for k, v in forced.items() if k in POLL_FIELDS})
+        if self._monitor.state == cc.ACTIVE:  # the script's pause is the governor's, in the reach
+            self._pause = bool(forced.get(PAUSE_FIELD, False))
         return cc.Poll(
             now=self.now, hard_stop=hard_stop,
-            valid=cc.valid(self._commitment, person, self.cfg, m_park),
-            recoverable=cc.recoverable(self.base, pre, person, self.cfg),
-            pre_free=route_found and cc.pre_standoff_free(pre, person, self.cfg),
             leg_complete=leg_complete, arm_at_carry=self._arm == ARM_CARRY,
             arm_on_trajectory=self._arm == ARM_TRAJECTORY,
-            base_back_budget=self._base_back_budget)
+            base_back_budget=self._base_back_budget, **values)
+
+    def _clearance(self) -> float:
+        return core.footprint_clearance(self.base, self.cfg.footprint, self.measured, self.cfg)
+
+    def _true_clearance(self) -> float:
+        """The footprint's clearance to the true person: what Gazebo's recorder samples."""
+        return core.footprint_clearance(self.base, self.cfg.footprint, self.truth, self.cfg)
+
+    def _paused(self) -> bool:
+        return self._watch and self._pause
 
     def _tick(self) -> None:
         super()._tick()
         if not self._watch:
             return
+        if self._pause:
+            self._paused_sec += self._t.tick_sec
         state, actions = cc.step(self._monitor, self._measure())
         if state != self._monitor:
             self._monitor, self._pending = state, actions
@@ -240,6 +386,9 @@ class ContractEpisode(sim.KinematicEpisode):
     def _set_phase(self, name: str, every_entry: bool = False) -> None:
         if name == sim.RELEASE and self._watch:  # the commitment ends at the release
             self._watch, self._monitor = False, cc.released(self._monitor)
+        if name == sim.WAIT_PHASE and self._watch:  # the reach ended
+            self._reached = True
+            self._clocks.setdefault(CLOCK_REACHED, self.now)
         super()._set_phase(name, every_entry)
 
     def _deliver(self, answer: str) -> str:
@@ -251,23 +400,27 @@ class ContractEpisode(sim.KinematicEpisode):
             return super()._deliver(answer)  # no place pose: the set-down fails as it does
         self._commitment, self._monitor = commitment, cc.MonitorState()
         self._arm, self._attempts_counted, self._watch = ARM_MPC, 0, True
+        self._clocks = {CLOCK_DELIVERY: self.now}
+        self._pause, self._reached, self._paused_sec = False, False, 0.0
         try:
             return super()._deliver(answer)
         except _Invalidated:
             self._watch = False  # the continuation polls for itself from here on
             return self._continue()
         finally:
-            self._watch = False
+            self._watch = self._pause = False
 
     # ---- the continuation's driver ------------------------------------------------------------
     def _start_leg(self, leg: str):
         """Begin a withdrawal leg; return what _advance needs of it."""
+        self._clocks.setdefault(CLOCK_REQUEST, self.now)
+        self._clocks.setdefault(leg, self.now)
         if self._monitor.attempts > self._attempts_counted:
-            self._attempts_counted = self._monitor.attempts
-            self.metrics.on_contract("withdrawals")
+            self._request()
+        self._open_leg(leg)
         if leg == cc.HAND_BACK:
             self._tcp = None  # the hand moves away: the person sees no still TCP
-            return leg, self.now + self._w.latency_sec + self._w.hand_back_sec
+            return leg, self.now + self._hand_back_sec
         if leg == cc.CARRY:
             self._arm = ARM_TRAJECTORY
             return leg, self.now + self._w.carry_sec
@@ -280,6 +433,35 @@ class ContractEpisode(sim.KinematicEpisode):
             self.base, tuple(route), sim.GATE_SPEED_MPS * scale, sim.GATE_YAW_RATE_RPS * scale)
         legs = [sim.ScriptedLeg(via, self._t, cc.RETREAT_TOLERANCES) for via in route]
         return leg, legs, self.now + self._t.drive_timeout_sec
+
+    def _request(self) -> None:
+        """Count a request and fix its HAND_BACK: the latency's class, the slide's length."""
+        first = self._attempts_counted == 0
+        self._attempts_counted = self._monitor.attempts
+        self.metrics.on_contract("withdrawals")
+        # A later request finds the tool at rest and, as an assumption, a full slide to do.
+        moving = first and not self._reached and not self._pause
+        motion_sec = self.now - self._clocks[CLOCK_DELIVERY] - self._paused_sec
+        self._hand_back_sec = self._w.hand_back(moving, motion_sec, self._reached or not first)
+        self.withdrawals.append({
+            "attempt": self._monitor.attempts, "request_t": self.now,
+            "latency_class": MOVING if moving else STILL,
+            "latency_sec": self._w.latency(moving), "legs_sec": {},
+            "c_request_m": self._true_clearance(), "c_min_m": self._true_clearance(),
+            "ended": None,
+            "end_t": None})
+
+    def _open_leg(self, leg: Optional[str]) -> None:
+        """Close the running leg's duration into its withdrawal and open `leg`'s."""
+        if self._leg_open is not None and self.withdrawals:
+            name, start = self._leg_open
+            self.withdrawals[-1]["legs_sec"][name] = self.now - start
+        self._leg_open = None if leg is None else (leg, self.now)
+
+    def _end_withdrawal(self, ended: str) -> None:
+        self._open_leg(None)
+        if self.withdrawals and self.withdrawals[-1]["ended"] is None:
+            self.withdrawals[-1].update(ended=ended, end_t=self.now)
 
     def _advance_base(self, run) -> tuple[Optional[bool], bool, bool]:
         """One tick of BASE_BACK: (complete or None when it failed, hard stop, route found)."""
@@ -326,13 +508,21 @@ class ContractEpisode(sim.KinematicEpisode):
                 run = self._start_leg(leg) if leg is not None else None
             if self._monitor.state == cc.RETURNED:
                 self.metrics.on_contract("withdrawals_returned")
+                self._end_withdrawal("returned")
                 return RETURNED_MARK
             if self._monitor.state == cc.ABORTED:
+                self._end_withdrawal("aborted")
                 return ABORT_OUTCOME
             if self._monitor.state == cc.ABORT_WAIT:
+                if run is not None:
+                    self._end_withdrawal("cancelled")
                 run = None
             complete, hard_stop, route_found = self._advance(run)
+            if self.withdrawals and self.withdrawals[-1]["ended"] is None:
+                self.withdrawals[-1]["c_min_m"] = min(self.withdrawals[-1]["c_min_m"],
+                                                      self._true_clearance())
             if complete is None:
+                self._end_withdrawal("failed")
                 return "failed:withdraw to the pre-standoff"
             poll = self._measure(complete, hard_stop, route_found)
             self._monitor, actions = cc.step(self._monitor, poll)
@@ -401,7 +591,11 @@ def run_episode(spec, decisions, cfg: core.HandoverConfig, timing=sim.SimTiming(
     """Play one episode under `contract`; with the contract off, handover_episode's own."""
     if not contract.protocol:
         return sim.run_episode(spec, decisions, cfg, timing)
-    episode = ContractEpisode(spec, cfg, decisions, timing, contract, withdrawal)
+    return play(ContractEpisode(spec, cfg, decisions, timing, contract, withdrawal))
+
+
+def play(episode: ContractEpisode) -> dict:
+    """Play a built episode with its own decider to its row (episode.withdrawals stays)."""
     steps = episode.steps()
     try:
         point = next(steps)

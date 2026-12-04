@@ -6,6 +6,7 @@ no trained policy and none of the fixed sets is played here.
 """
 
 import importlib.util
+import json
 import math
 from pathlib import Path
 
@@ -145,10 +146,18 @@ def test_a_turn_that_leaves_the_base_inside_the_margin_band_is_withdrawn_from():
     assert row["duration_sec"] > plain["duration_sec"]
 
 
+def _timing(latency: float, hand_back: float, carry: float):
+    """A withdrawal whose HAND_BACK lasts latency + hand_back whatever the reach advanced."""
+    return ce.WithdrawalTiming(
+        latency_moving_sec=latency, latency_still_sec=latency,
+        hand_back_settle_sec=hand_back - ce.slide_sec(ce.sim.RETREAT_DISTANCE_M),
+        advance_rate_mps=math.inf, carry_sec=carry)
+
+
 def test_a_withdrawal_that_times_out_twice_ends_commit_aborted(turn_in_reach):
     # HAND_BACK past its budget: ABORT_WAIT after the first attempt, ABORTED after
     # the second. A hand that takes 20 s to come back never completes its leg.
-    slow = ce.WithdrawalTiming(latency_sec=0.3, hand_back_sec=20.0, carry_sec=3.0)
+    slow = _timing(0.3, 20.0, 3.0)
 
     row = ce.run_episode(turn_in_reach, RULE_2, CFG, contract=cc.Contract("P-M"),
                          withdrawal=slow)
@@ -161,7 +170,7 @@ def test_a_withdrawal_that_times_out_twice_ends_commit_aborted(turn_in_reach):
 def test_slower_legs_inside_their_own_budgets_still_return(turn_in_reach):
     # 6.4 s and 4.5 s are inside HAND_BACK's and CARRY's budgets: each leg is judged
     # against its own, from its own start.
-    slow = ce.WithdrawalTiming(latency_sec=0.3, hand_back_sec=6.4, carry_sec=4.5)
+    slow = _timing(0.3, 6.4, 4.5)
     quick = ce.run_episode(turn_in_reach, RULE_2, CFG, contract=cc.Contract("P-M"))
 
     row = ce.run_episode(turn_in_reach, RULE_2, CFG, contract=cc.Contract("P-M"),
@@ -260,3 +269,60 @@ def test_the_old_trigger_is_off_when_the_time_is_given():
     row, turned, _ = _play(_spec(30.0, -60.0, 1000.0), RULE_2, cc.Contract("P0"))
 
     assert turned is None and row["outcome"] == "handover"
+
+
+# ---- the withdrawal's durations (refine-logs/R010A_PRESTATED.md) ------------------------------
+
+FITTED = dict(latency_moving_sec=0.7, latency_still_sec=0.4, hand_back_settle_sec=-0.1,
+              advance_rate_mps=0.10, carry_sec=2.5)
+
+
+def test_the_slide_is_what_the_reach_advanced_less_the_lead_and_the_tolerance():
+    assert ce.slide_sec(0.15) == pytest.approx(0.11 / 0.03)
+    assert ce.slide_sec(0.10) == pytest.approx(0.06 / 0.03)
+    assert ce.slide_sec(0.50) == ce.slide_sec(0.15)  # the driver's cap: the retreat distance
+    assert ce.slide_sec(0.03) == 0.0
+
+
+def test_hand_back_is_the_class_latency_the_slide_and_the_settling():
+    w = ce.WithdrawalTiming(**FITTED)
+
+    assert w.hand_back(True, 1.0, False) == pytest.approx(0.7 + 0.06 / 0.03 - 0.1)
+    assert w.hand_back(False, 1.0, False) == pytest.approx(0.4 + 0.06 / 0.03 - 0.1)
+    # After the reach ended, and after 1.5 s in motion, the slide is the full one.
+    assert w.hand_back(False, 0.2, True) == pytest.approx(0.4 + 0.11 / 0.03 - 0.1)
+    assert w.hand_back(True, 2.0, False) == pytest.approx(0.7 + 0.11 / 0.03 - 0.1)
+    assert w.hand_back(True, 0.0, False) == 0.7  # never under the latency
+
+
+def test_the_placeholder_keeps_the_baseline_retreats_durations():
+    w = ce.default_withdrawal(sim.SimTiming())
+
+    assert w.hand_back(True, 0.0, False) == pytest.approx(
+        sim.SimTiming().back_off_overhead_sec + sim.RETREAT_DISTANCE_M / sim.RETREAT_SPEED_MPS)
+
+
+def test_fitted_values_are_checked():
+    assert ce.withdrawal_from_values(FITTED) == ce.WithdrawalTiming(**FITTED)
+    with pytest.raises(ValueError, match="missing"):
+        ce.withdrawal_from_values({"carry_sec": 2.5})
+    with pytest.raises(ValueError, match="carry_sec must not be negative"):
+        ce.withdrawal_from_values({**FITTED, "carry_sec": -1.0})
+    with pytest.raises(ValueError, match="must be a number"):
+        ce.withdrawal_from_values({**FITTED, "carry_sec": "2.5"})
+
+
+def test_a_scripted_request_is_recorded_with_its_legs_and_clearance(turn_in_reach):
+    script = ce.parse_script(json.dumps([
+        {"field": "valid", "value": True, "clock": "delivery", "from": 0.0},
+        {"field": "valid", "value": False, "clock": "delivery", "from": 1.0}]))
+    episode = ce.ContractEpisode(_spec(0.0), CFG, RULE_2, contract=cc.Contract("P-M"),
+                                 withdrawal=ce.WithdrawalTiming(**FITTED), script=script)
+
+    ce.play(episode)
+
+    first = episode.withdrawals[0]
+    assert (first["latency_class"], first["ended"]) == (ce.MOVING, "returned")
+    assert list(first["legs_sec"]) == list(cc.LEGS)
+    assert first["end_t"] - first["request_t"] == pytest.approx(sum(first["legs_sec"].values()))
+    assert first["c_min_m"] <= first["c_request_m"]

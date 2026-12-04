@@ -463,6 +463,10 @@ class KinematicEpisode:
             return 0.0
         return float(self.motion.request_scale(clearance))
 
+    def _paused(self) -> bool:
+        """Whether the governor asks for scale 0 without a hard-layer stop (never, here)."""
+        return False
+
     def _hold(self) -> None:
         """One tick with the base held (handover_safety's scale 0): the STOP edge once."""
         if not self._stopped:
@@ -574,8 +578,9 @@ class KinematicEpisode:
         Move the base as the MPC does: straight to `end` in `seconds`, held when stopped.
 
         A tick whose measured clearance at the current pose is under
-        stop_distance keeps the base (the governed gate sends zeros); the move
-        still lasts `seconds`, so held ticks end it short of `end`.
+        stop_distance keeps the base (the governed gate sends zeros), and so
+        does a tick under a governor pause; the move still lasts `seconds`, so
+        held ticks end it short of `end`.
         """
         start, n = self.base, max(1, int(round(seconds / self._t.tick_sec)))
         moved = 0
@@ -584,6 +589,9 @@ class KinematicEpisode:
                                                  self.cfg)
             if clearance < self.cfg.stop_distance:
                 self._hold()
+                continue
+            if self._paused():
+                self._stand(self._t.tick_sec)
                 continue
             self._clear()
             moved += 1
