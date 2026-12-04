@@ -781,6 +781,56 @@ episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
       new Gazebo episodes: that changes a criterion, not the model, and has to be
       called that. Either needs a new pre-stated note and new Gazebo episodes.
 
+36. **R011b: the withdrawal's own part, corrected and checked on new cells (2026-12-04,
+    the user's "ok lakukan b yg diperluas", then "jalankan"): NOT PASSED, 11 of 12.**
+    Note `R011B_PRESTATED.md` (checksum `31e046c5...`), code `26b21da`, parameters and
+    note `35a3eb8`; results `~/.ros/handover_results/stage4_r011b` (`check.txt`). R011
+    stays failed; G0b stays failed and D1 is named.
+    - **What ran.** The 12 cells of the set `calib` (conditions 4, 9, 16, 25; early,
+      middle, late) in Gazebo, once. All 12 ended `withdrawn` with a request; cell 10
+      by the batch tool's own retry after a `bringup_failed`. No cell was run again.
+      The check was run one time.
+    - **Result.** 47 of 48 criteria hold. The one that does not: cell 3 (condition 9,
+      early), duration 7.42 s in Gazebo against 5.25 s, off by 2.17 s against 1.49 s.
+      Its HAND_BACK took 4.21 s against 3.10 s (the length of a full slide) and its
+      BASE_BACK 0.94 s against 0 s. By the note the check is not passed and the
+      kinematic claims about the withdrawal stay stopped; Stage 4's withdrawal results
+      are Gazebo's. Nothing is refitted or re-run and no tolerance is changed.
+    - **Context, not a verdict.** The miss (2.17 s) is larger than the largest
+      difference seen between two runs of one development cell (1.46 s), so the known
+      spread does not cover it. Condition 9 has condition 8's geometry, and condition
+      8's early cell is the one development run that missed, the same way (HAND_BACK
+      4.26 s). There are three early runs in that geometry: HAND_BACK 4.26 s (missed),
+      3.54 s (the repetition; held, duration 6.42 s) and 4.21 s (this cell; missed),
+      against the model's 3.10 s. All three slid longer than the model, two by the
+      length of a full slide. The other three early check cells hold (differences
+      -0.56, +0.89, +0.08 s). Cause not established.
+    - **The rest, as measured.** Latency within 0.09 s in all 12 (tolerance 0.25 s).
+      Duration within 0.89 s in 10 of the other 11 and 1.24 s in cell 7 (tolerance
+      1.30 s; Gazebo's BASE_BACK took 0.00 s there, the model's 1.20 s). Clearance
+      lost at most 0.008 m in Gazebo.
+    - **Not judged, and a stated limit that did not hold.** The absolute smallest
+      clearance: the model nearer the person by up to 0.066 m (cell 8, facing 60 left),
+      inside the stated 0.07 m. The model farther by up to **0.044 m** (cell 4,
+      condition 9, middle: Gazebo 0.665 m, the model 0.709 m), then 0.018 m (cell 3)
+      and 0.015 m (cell 1), where the note stated at most 0.011 m: **that bound did
+      not hold, by a factor of four.** It was Stage 0.5's figure for the park pose
+      under one condition; the exceedances are at early and middle requests, before
+      the park pose, and the late cells stay within the stated bounds (farther 0.010 m
+      in cell 2; nearer 0.036, 0.066, 0.005 m). Signs over the 12 cells (model minus
+      Gazebo): farther in cells 0, 1, 2, 3, 4, 9, 10; nearer in 5, 6, 7, 8, 11. So a
+      kinematic clearance during a reach may overstate Gazebo's by at least 0.044 m:
+      that is the side on which the model reports more room than there is. (This item
+      first recorded 0.018 m; that was a misreading of `check.txt`, corrected before
+      it was reported.)
+    - **The code that ran.** Against G0b's `047898b`, the Gazebo driver differs only
+      in taking the poll script's parser from the pure module; the contract, the
+      recorder, the withdrawal log, the baseline and `handover.yaml` are unchanged
+      (`git diff 047898b 35a3eb8`). The kinematic episode's modules changed; the
+      driver loads them for the parser only.
+    - **What comes next is the user's decision.** No further check of this model is
+      proposed here.
+
 ## Final Checklist
 
 - [x] Main paper tables are covered (Tables 1 to 5)
