@@ -658,8 +658,11 @@ episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
       a route of 2 legs, budget 12.1 s, BASE_BACK 6.8 s, one request. The other 14
       retreats had one leg (budgets 3.3 to 5.8 s). The standstill of G0's episode 1 did
       not come back (episode 1 here: BASE_BACK 1.4 s); its cause stays unconfirmed.
-    - Retries by the batch tool, reported: episodes 10, 11 and 12 are second attempts
-      after a `bringup_failed`; episode 4 as above.
+    - Retries by the batch tool (one per episode, its own rule), reported: episodes 11
+      and 12 are second attempts after a `bringup_failed`; episode 10 is a second
+      attempt after the same failed pick ("attach object") and then met every
+      condition. Episode 4 spent its one retry on the `bringup_failed`, so its failed
+      pick was not retried.
     - **By the note's stop rule the scripted withdrawal above the unchanged MPC stops
       here and no third gate is written.** What the note leaves to the user is the
       choice between kinematic-only claims and a different mechanism. Whether a failed
