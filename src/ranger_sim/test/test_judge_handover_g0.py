@@ -484,3 +484,20 @@ def test_the_verdict_names_a_stop_before_the_request_and_nothing_harder():
     assert judge.judge(rows, records, judge.G0B)[1] == "stop-before-request failure"
     records[8] = _legs(base_back=21.0)
     assert judge.judge(rows, records, judge.G0B)[1] == "hard failure"
+
+
+def test_one_episode_can_be_judged_alone_by_the_same_conditions(tmp_path, capsys):
+    rows, records = _all_passing()
+    only_row, only_record = {4: rows[4]}, {4: _legs()}
+
+    results, verdict = judge.judge(only_row, only_record, judge.G0B, only=[4])
+    assert list(results) == [4] and verdict == "passed"
+    assert judge.judge(only_row, only_record, judge.G0B)[1] == "hard failure"  # 15 rows missing
+    only_record[4]["measures"][0]["hand_back_latency_sec"] = 1.2
+    assert judge.judge(only_row, only_record, judge.G0B, only=[4])[1] == "latency-only failure"
+    assert judge.judge(only_row, {}, judge.G0B, only=[4])[1] == "hard failure"  # no request
+
+    record = {**_legs(), "episode_id": 4}
+    _write(tmp_path, [{"episode_id": 4, **ROW}], [record])
+    assert judge.main([str(tmp_path), "--note", "g0b", "--only", "4"]) == 0
+    assert capsys.readouterr().out.rstrip().endswith("G0b (episodes [4] alone): passed")

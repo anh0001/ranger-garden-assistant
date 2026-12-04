@@ -302,18 +302,22 @@ def judge_interruption(index: int, row: dict, record: Optional[dict],
     return checks
 
 
-def judge(rows: dict, records: dict, note: str = G0) -> tuple[dict, str]:
+def judge(rows: dict, records: dict, note: str = G0,
+          only: Optional[list[int]] = None) -> tuple[dict, str]:
     """
     Return ({episode: checks}, verdict).
 
     `passed`, `latency-only failure` or `hard failure`; under the note g0b also
     `stop-before-request failure`: nothing is missed but a hard-layer stop before a
-    request (and perhaps the latency).
+    request (and perhaps the latency). `only` judges those episodes alone, by the same
+    conditions (the deviation D1 of the second gate: one episode run again).
     """
     if note not in (G0, G0B):
         raise ValueError(f"note must be {G0!r} or {G0B!r}, got {note!r}")
     results = {}
     for index in (*WITHDRAWALS, *INTERRUPTIONS):
+        if only is not None and index not in only:
+            continue
         if index not in rows:
             results[index] = {"the episode has a row": (False, "missing")}
         elif index in WITHDRAWALS:
@@ -347,9 +351,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("directory", type=Path)
     parser.add_argument("--note", choices=(G0, G0B), default=G0,
                         help="the pre-stated note to judge by (default: g0, the first gate)")
+    parser.add_argument("--only", type=int, nargs="+", choices=range(16), metavar="EPISODE",
+                        help="judge these episodes alone (default: all 16)")
     args = parser.parse_args(argv)
     rows, records = load(args.directory.expanduser())
-    results, verdict = judge(rows, records, args.note)
+    results, verdict = judge(rows, records, args.note, args.only)
     for index, checks in results.items():
         row = rows.get(index, {})
         state = ""
@@ -364,7 +370,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"  {mark} {name}: {detail}")
     gate = "G0" if args.note == G0 else "G0b"
     print(f"dc_{gate}_max = {loss_max(records)} m")
-    print(f"{gate}: {verdict}")
+    print(f"{gate}{'' if args.only is None else f' (episodes {args.only} alone)'}: {verdict}")
     return 0 if verdict == "passed" else 1
 
 
