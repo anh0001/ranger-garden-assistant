@@ -623,6 +623,15 @@ episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
       user in its last section, among them the stop rule (after a hard failure of G0b
       there is no third gate for this mechanism). No G0b episode runs before the
       approval and the checksum (R034).
+    - **The user's decisions on the draft (2026-12-04, "ok saya setuju dengan saran
+      diatas"), now in the note.** Interruption checks on condition 0; conditions 32, 8,
+      20, 29; a simulator that does not come up is run once more alone; no third gate
+      after a hard failure; 3.0 s (not 2.0 s) per leg of the route in BASE_BACK's budget;
+      and a third kind of failure: a hard-layer stop before an episode's first request
+      fails G0b without closing the mechanism (the numbers go to the user). For the last
+      one the recorder keeps the time of each stop (`safety_stop_times`) and the judge
+      tells the kinds apart; code and unit tests at commit `334f923`, before the
+      approval. One objection to it is recorded in the note.
 
 ## Final Checklist
 

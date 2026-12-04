@@ -1,8 +1,8 @@
 # G0b: pre-stated record of the second gate (R033)
 
-**Status: DRAFT, waiting for the user's approval. No G0b episode has been run, and none
-runs before the approval.** Written 2026-12-04. When approved, its checksum goes to
-`G0B_PRESTATED.sha256` and both are committed before the first episode.
+**Status: approved by the user on 2026-12-04, with the decisions listed in the last
+section. No G0b episode has been run.** Written 2026-12-04, before any G0b episode. Its
+checksum is in `G0B_PRESTATED.sha256`, and both are committed before the first episode.
 
 G0 (`G0_PRESTATED.md`, checksum `f565f192...`) was run on 2026-12-03 and **failed** on
 both MPC routes. That stays as it is: its note, results and verdicts are not changed, and
@@ -15,11 +15,11 @@ margin band, or the transit.
 ## What changed since G0, and why it is a new gate and not a re-run
 
 The user's decision of 2026-12-04, after the diagnosis of G0's records
-(`EXPERIMENT_PLAN.md`, items 30 and 31; code at commit `7ec9793`):
+(`EXPERIMENT_PLAN.md`, items 30 and 31; code at commits `7ec9793` and `334f923`):
 
 1. **A time budget per leg** replaces the 15 s for the whole withdrawal: HAND_BACK 7.0 s,
    CARRY 5.0 s, BASE_BACK the time of its planned route (per leg of the route: the turn
-   at 0.15 rad/s, the length at 0.078 m/s, and 2.0 s), at most 20.0 s.
+   at 0.15 rad/s, the length at 0.078 m/s, and 3.0 s), at most 20.0 s.
 2. **The leg back** plans its route once and ends within 0.02 m and 0.02 rad of the
    pre-standoff (before: the grasp's 5 mm and 0.005 rad).
 3. **The slide's target** leads the measured tool by 0.02 m, outside the MPC's 0.015 m
@@ -33,7 +33,7 @@ The user's decision of 2026-12-04, after the diagnosis of G0's records
 What is honest to say about these changes:
 
 - They were made knowing G0's numbers. The budgets 7.0 and 5.0 s were chosen knowing
-  that HAND_BACK took 4.9 to 5.2 s and CARRY 2.0 to 3.1 s in G0; the 2.0 s per route leg
+  that HAND_BACK took 4.9 to 5.2 s and CARRY 2.0 to 3.1 s in G0; the 3.0 s per route leg
   and the 20.0 s cap were chosen knowing episode 8. The speeds in BASE_BACK's budget are
   the code's constants (the gate's 0.26 m/s and 0.5 rad/s at the governor's lowest
   scale, 0.3), not fitted.
@@ -45,14 +45,14 @@ What is honest to say about these changes:
   the alternation at the tolerance; whether that was the cause, G0b's episode 1 shows.
 - **BASE_BACK's budget against G0's episode 8** (from G0's records, no new episode).
   Its route was about 0.42 m to the via-point and 0.17 m on to the pre-standoff, with
-  turns of about 1 degree: `base_back_budget` gives about 11.7 s (7.6 s of travel at
-  0.078 m/s, 0.1 s of turning, 2.0 s for each of the two legs). In G0 the base spent
+  turns of about 1 degree: `base_back_budget` gives about 13.7 s (7.6 s of travel at
+  0.078 m/s, 0.1 s of turning, 3.0 s for each of the two legs). In G0 the base spent
   7.1 s and, after the cancel, 4.5 s in BASE_BACK there, 11.6 s in all, at the grasp's
   tolerances and with a restart; it cruised at 0.078 m/s (the median of the moving
   samples), as the budget assumes. With the new tolerances the two dry episodes spent
   0.6 s per leg beyond the travel time. So the expectation for episode 8 is about 9 s
-  against 11.7 s; by G0's own figures, with the old tolerances, it would have been
-  within 0.1 s of the budget. The 2.0 s per leg is left as it is; choice 5 below.
+  against 13.7 s. With 2.0 s per leg (the first draft) the budget would have been
+  11.7 s, within 0.1 s of G0's own figure; the user chose 3.0 s (decision 5 below).
 - The latency criterion is **not** changed (1.0 s, 10 mm, the first sample), though
   G0's one miss (1.02 s) is inside the 0.05 s between two samples.
 
@@ -62,8 +62,8 @@ What is honest to say about these changes:
 `m_park` is 0, `scan_check` is `enforce`, `use_nav` is false. Results go to
 `~/.ros/handover_results/stage4_g0b`, with the commit, `git status` and the diff of the
 uncommitted launch files beside them. Judged by
-`tools/judge_handover_g0.py --note g0b`, written and unit-tested before this note
-(commit `7ec9793`); its default mode still prints G0's two `judgement.txt` byte for byte.
+`tools/judge_handover_g0.py --note g0b`, written and unit-tested before this note's
+approval (commits `7ec9793`, `334f923`); its default mode still prints G0's two `judgement.txt` byte for byte.
 
 The request is scripted through `poll_script` exactly as in G0: the measured `valid` is
 held true from the delivery answer on and set false at the scripted time; `recoverable`
@@ -129,8 +129,9 @@ All four in 12 of 12.
 3. **Clearance.** Unchanged: the footprint's smallest ground-truth clearance from the
    request to `returned` is at least 0.17 m and at most 0.05 m under the value at the
    request.
-4. **Hard layer.** Unchanged: `safety_stops` 0 and the four violation columns 0 (the
-   whole episode); from the request to `returned` no sample has a scale at the MPC more
+4. **Hard layer.** `safety_stops` 0 and the four violation columns 0 (the whole
+   episode, as in G0; what a stop before the request leads to is under "Pass, fail");
+   from the request to `returned` no sample has a scale at the MPC more
    than 0.001 above the largest requested scale of the 0.2 s before it.
 
 For the two pause episodes, also, unchanged: the scale at the MPC is 0 at the request,
@@ -171,6 +172,17 @@ tolerance, condition, script or split is changed after the first G0b episode.
   it. What is left is the user's choice between (a) keeping Stage 4's claims kinematic
   only, stated as such, with Block 4 (the transfer) struck, and (b) a different
   mechanism, which is a new proposal with its own review.
+- **Stop-before-request failure (the user's decision 6).** A hard-layer stop fails the
+  gate wherever it comes. But when every hard-layer stop of an episode came before that
+  episode's first `request` event, and nothing else in the 16 episodes is missed but
+  the latency, G0b is reported as **failed** without the mechanism being closed: the
+  numbers go to the user, who decides, and nothing is re-run before that. "Before the
+  request" is read from the record: the recorder keeps the time of every OK to STOP
+  edge of `handover_safety` over the whole episode, and each must be more than 0.1 s
+  before the request; or the episode ended `stopped` with no event of the withdrawal
+  at all. A stop from the request on (during the withdrawal, or after `returned`), a
+  record without the stops' times, a violation column above 0, or any other outcome
+  without a request is a hard failure as above.
 - **Latency-only failure:** conditions 2, 3 and 4 hold in 12 of 12, the four
   interruption checks hold, and only the latency is missed. G0b is reported as
   **failed**; the numbers go to the user; nothing is re-run or re-measured with another
@@ -214,25 +226,37 @@ found and nothing was changed after them.
 - The late latency was 0.34 s; G0's late requests on this driver took 0.83 to 1.02 s.
   One episode: it shows the lead does what it was built for, not what G0b will measure.
 - BASE_BACK took 2.1 and 2.7 s against budgets of 3.5 and 4.1 s, a margin of 1.4 s on a
-  route of one leg. Both routes had one leg: **a via-point retreat has not been run with
+  route of one leg. These ran with 2.0 s per leg; with the 3.0 s decided afterwards the
+  budgets would have been 4.5 and 5.1 s. Both routes had one leg: **a via-point retreat has not been run with
   the new code.**
-- Two episodes of one condition: they show that the changed driver runs, not that G0b
+- A third dry episode (middle request, commit `334f923`, `stage4_dry4/middle_stop_times`)
+  checked only that the recorder writes the stops' times: it does. It ended `withdrawn`
+  (latency 0.52 s; HAND_BACK 4.2 s, CARRY 2.6 s, BASE_BACK 2.1 s against 4.3 s). Its
+  record holds one stop at 7.5 s, during bringup, which the row does not count
+  (`safety_stops` 0: the row counts stops inside the episode's window). The judge reads
+  the stops' times only in an episode whose row counts a stop.
+- Three episodes of one condition: they show that the changed driver runs, not that G0b
   will pass.
 
-## Choices left to the user before approval
+## The user's decisions (2026-12-04), which this note carries
 
-1. **The interruption checks' condition.** Draft: condition 0, as in G0 (comparable,
-   already seen). Alternative: condition 5 (facing 0, right hand; `handover` 3 of 3
-   under rule 2; never played under the monitor). Condition 0's history under rule 2
-   in Stage 0.5: `handover`, `handover`, then `stopped` once in `v2_r2` (a hard-layer
-   stop; its re-run ended `handover`). In G0 its 8 interruption episodes had no stop. A
-   stop in an interruption episode is a hard failure of G0b.
-2. **Seen and unseen conditions.** Draft: 32 and 20 seen, 8 and 29 unseen. Alternative
-   for 20: condition 9 (facing 30, left hand, delay 2 to 4 s) or 5, both unseen; the
-   declared via-point case would then be lost.
-3. **The rule for a simulator that does not come up** (above): approve or strike.
-4. **The stop rule** (above): after a hard failure of G0b, no third gate for this
+Asked on the draft and answered "ok saya setuju dengan saran diatas":
+
+1. **The interruption checks' condition: 0**, as in G0 (a regression check: the same
+   scripts on the same condition). Its history under rule 2 in Stage 0.5: `handover`,
+   `handover`, then `stopped` once in `v2_r2` (its re-run ended `handover`); in G0 its 8
+   interruption episodes had no stop. Not chosen: condition 5.
+2. **Conditions 32, 8, 20, 29**: 32 and 20 seen in G0, 8 and 29 not played under the
+   monitor before. 20 keeps the declared via-point case.
+3. **A simulator that does not come up** is run once more alone, as written above.
+4. **The stop rule**: after a hard failure of G0b there is no third gate for this
    mechanism.
-5. **BASE_BACK's margin.** Draft: 2.0 s per leg of the route, cap 20.0 s (about 2.7 s
-   to spare on episode 8 by the estimate above). Alternative: 3.0 s per leg. Either is
-   a number chosen knowing G0's episode 8; it is fixed before the first G0b episode.
+5. **BASE_BACK's margin: 3.0 s per leg of the route**, cap 20.0 s. A number chosen
+   knowing G0's episode 8, fixed here.
+6. **A hard-layer stop before the request** fails G0b as its own kind and does not
+   close the mechanism by itself, as written under "Pass, fail". This was not in the
+   first draft. It was made conditional on the judge being able to place a stop in
+   time; the recorder now keeps the stops' times, and the judge and its unit tests were
+   written before this approval. One objection was recorded and not followed: G0
+   counted a stop over the whole episode as a hard failure, and softening its
+   consequence after a failed gate may be read as loosening the gate.
