@@ -43,6 +43,16 @@ What is honest to say about these changes:
   condition 12 did not reproduce it (BASE_BACK 3.4 s); it showed the wheels taking about
   0.7 s to re-steer at each switch between turning and translating. Change 2 removes
   the alternation at the tolerance; whether that was the cause, G0b's episode 1 shows.
+- **BASE_BACK's budget against G0's episode 8** (from G0's records, no new episode).
+  Its route was about 0.42 m to the via-point and 0.17 m on to the pre-standoff, with
+  turns of about 1 degree: `base_back_budget` gives about 11.7 s (7.6 s of travel at
+  0.078 m/s, 0.1 s of turning, 2.0 s for each of the two legs). In G0 the base spent
+  7.1 s and, after the cancel, 4.5 s in BASE_BACK there, 11.6 s in all, at the grasp's
+  tolerances and with a restart; it cruised at 0.078 m/s (the median of the moving
+  samples), as the budget assumes. With the new tolerances the two dry episodes spent
+  0.6 s per leg beyond the travel time. So the expectation for episode 8 is about 9 s
+  against 11.7 s; by G0's own figures, with the old tolerances, it would have been
+  within 0.1 s of the budget. The 2.0 s per leg is left as it is; choice 5 below.
 - The latency criterion is **not** changed (1.0 s, 10 mm, the first sample), though
   G0's one miss (1.02 s) is inside the 0.05 s between two samples.
 
@@ -213,10 +223,16 @@ found and nothing was changed after them.
 
 1. **The interruption checks' condition.** Draft: condition 0, as in G0 (comparable,
    already seen). Alternative: condition 5 (facing 0, right hand; `handover` 3 of 3
-   under rule 2; never played under the monitor).
+   under rule 2; never played under the monitor). Condition 0's history under rule 2
+   in Stage 0.5: `handover`, `handover`, then `stopped` once in `v2_r2` (a hard-layer
+   stop; its re-run ended `handover`). In G0 its 8 interruption episodes had no stop. A
+   stop in an interruption episode is a hard failure of G0b.
 2. **Seen and unseen conditions.** Draft: 32 and 20 seen, 8 and 29 unseen. Alternative
    for 20: condition 9 (facing 30, left hand, delay 2 to 4 s) or 5, both unseen; the
    declared via-point case would then be lost.
 3. **The rule for a simulator that does not come up** (above): approve or strike.
 4. **The stop rule** (above): after a hard failure of G0b, no third gate for this
    mechanism.
+5. **BASE_BACK's margin.** Draft: 2.0 s per leg of the route, cap 20.0 s (about 2.7 s
+   to spare on episode 8 by the estimate above). Alternative: 3.0 s per leg. Either is
+   a number chosen knowing G0's episode 8; it is fixed before the first G0b episode.
