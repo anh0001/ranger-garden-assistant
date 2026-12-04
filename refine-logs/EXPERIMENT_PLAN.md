@@ -669,6 +669,32 @@ episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
       pick in one episode is what that rule was meant to act on is the user's to say;
       nothing is re-run and R010a is not started before that.
 
+33. **Deviation D1 from G0b's stop rule: the cell without a measurement, run again, met
+    every condition (2026-12-04; `refine-logs/G0B_DEVIATION_D1.md`, checksum
+    `4f4bfa7f...`, written and committed before its first run, commit `57a68ac`).** The
+    user's decision, because the transfer to Gazebo matters to the work. **G0b stays
+    failed by its note** (item 32); D1 does not change that verdict. One objection is
+    recorded in the note and was not followed; the note says there is no D2.
+    - Run 1 did not reach the delivery (attempt 0 `failed` at "attach object", the
+      tool's retry `bringup_failed`): by D1's rule not a measurement, run again.
+    - Run 2 had a request and is final: `withdrawn`, one request, latency 0.59 s,
+      HAND_BACK 4.2 s, CARRY 2.6 s, BASE_BACK 2.3 s (budget 4.5 s, one leg), request to
+      `returned` 9.1 s, clearance 0.676 to 0.672 m, no hard-layer stop, violation
+      columns 0, the scale at the MPC never above the requested one. Judged by
+      `judge_handover_g0.py <dir> --note g0b --only 4`: every condition met.
+      Data: `~/.ros/handover_results/stage4_g0b_d1`.
+    - **What can be said:** G0b failed by its note on an episode that never reached the
+      delivery; that cell, run again under the deviation D1, met every condition. With
+      it the scripted withdrawal met G0b's conditions in all 12 cells (15 episodes in
+      G0b, one under D1) and the 4 interruption checks; `dc_G0b_max` 0.0067 m over the
+      12. Every Gazebo claim that rests on this carries the deviation's name.
+    - **Not shown:** the cause of the standstill in G0's episode 1 (it did not recur);
+      more than one episode per cell; a via-point retreat more than once (episode 8).
+      The pick's fixture failed to attach or to reset in 7 of 23 attempts of G0b and D1
+      (before any delivery); the transfer's episodes will meet the same.
+    - Next by the plan: R010a (the calibration, with D1's episode in the place of
+      episode 4 in the fit), then the transfer. Not started.
+
 ## Final Checklist
 
 - [x] Main paper tables are covered (Tables 1 to 5)
