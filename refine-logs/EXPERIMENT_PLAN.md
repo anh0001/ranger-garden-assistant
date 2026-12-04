@@ -749,6 +749,37 @@ episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
       episode 4's record alone); `safety_stop_times` covers the recorder's whole life
       while the row's `safety_stops` counts the metrics window (the judge can only be
       stricter by it).
+35. **Diagnosis of the failed check (2026-12-04, after the user's "ok koreksi model");
+    no correction is chosen yet.** Read-only: G0b's, D1's and the repetition's records
+    (all development data from here on; none can be a check again) and Stage 0.5's logs.
+    - **The miss is not the withdrawal's.** In all 24 Gazebo runs and in the model the
+      smallest clearance of a withdrawal is its clearance at the request within 0.009 m:
+      the withdrawal moves away. Episode 5's -0.037 m is where the base stands when the
+      late request comes, that is the reach's park pose, a part of the simulator fitted
+      in Stage 0.5 (`park_reach_offer_m`, one plan-view reach for every geometry).
+    - **The park pose's error is systematic and was already in Stage 0.5's data.**
+      `config/handover_sim.yaml` states it: mean 0.019 m, max 0.069 m over 76 offers.
+      By cell (rule 2; model less Gazebo, range within a cell at most 0.034 m): facing 0
+      left -0.021; 30 left **-0.040**; 60 left -0.057; 60 right -0.033; 0 right, 30
+      right, 90 left and right within 0.01. The late cells of G0b repeat it: condition 32
+      (0, left) -0.013; 8 (30, left) -0.037; 20 (60, right) -0.032; 29 (90, right)
+      +0.003. 25 of the 76 are beyond 0.03 m: the tolerance of 0.03 m on the absolute
+      clearance, 4 of 4, was tighter than the park model was ever fitted to give for a
+      late request. Choosing the tolerance without checking it against the park
+      model's stated error was the author's gap.
+    - Also seen: the model's base moves evenly over the reach, Gazebo's earlier (at the
+      middle request Gazebo's base is 0.09 to 0.12 m from the pre-standoff by the route
+      budgets, the model's 0.04 to 0.07 m); and BASE_BACK is faster in Gazebo for the
+      same distance in some cells (condition 29 late: 3.1 s against 5.2 s). Both stayed
+      inside the duration tolerance.
+    - **Two different things could be called the correction; the user decides which.**
+      (a) Correct the park model itself (a reach that depends on the geometry, fitted
+      on Stage 0.5's logs): the simulator's constants change, under which the policies
+      of Stages 1 to 3 were trained and their kinematic numbers computed. (b) Keep the
+      park model with its stated error and check the withdrawal's own part (durations,
+      latency, completion, the clearance lost between the request and `returned`) on
+      new Gazebo episodes: that changes a criterion, not the model, and has to be
+      called that. Either needs a new pre-stated note and new Gazebo episodes.
 
 ## Final Checklist
 
