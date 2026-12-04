@@ -362,8 +362,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         for name, (holds, detail) in checks.items():
             mark = "note" if holds is None else "ok  " if holds else "FAIL"
             print(f"  {mark} {name}: {detail}")
-    print(f"dc_G0_max = {loss_max(records)} m")
-    print(f"{'G0' if args.note == G0 else 'G0b'}: {verdict}")
+    gate = "G0" if args.note == G0 else "G0b"
+    print(f"dc_{gate}_max = {loss_max(records)} m")
+    print(f"{gate}: {verdict}")
     return 0 if verdict == "passed" else 1
 
 
