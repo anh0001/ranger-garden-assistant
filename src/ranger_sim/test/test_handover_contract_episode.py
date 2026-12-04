@@ -326,3 +326,22 @@ def test_a_scripted_request_is_recorded_with_its_legs_and_clearance(turn_in_reac
     assert list(first["legs_sec"]) == list(cc.LEGS)
     assert first["end_t"] - first["request_t"] == pytest.approx(sum(first["legs_sec"].values()))
     assert first["c_min_m"] <= first["c_request_m"]
+
+
+def test_carry_grows_with_the_reach_done_at_the_request():
+    w = ce.WithdrawalTiming(**FITTED, carry_per_progress_sec=1.0)
+
+    assert (w.carry(0.0), w.carry(0.25), w.carry(1.0), w.carry(3.0)) == (2.5, 2.75, 3.5, 3.5)
+    assert ce.WithdrawalTiming(**FITTED).carry(1.0) == 2.5  # off by default
+
+
+def test_the_corrections_are_optional_in_a_fitted_file():
+    corrected = {**FITTED, "carry_per_progress_sec": -0.2, "hand_back_base_m": 0.06,
+                 "base_back_still_sec": 0.3}
+
+    assert ce.withdrawal_from_values(corrected).base_back_still_sec == 0.3
+    assert ce.withdrawal_from_values(FITTED).hand_back_base_m == 0.0
+    with pytest.raises(ValueError, match="hand_back_base_m must not be negative"):
+        ce.withdrawal_from_values({**corrected, "hand_back_base_m": -0.1})
+    with pytest.raises(ValueError, match="unknown"):
+        ce.withdrawal_from_values({**FITTED, "carry": 1.0})

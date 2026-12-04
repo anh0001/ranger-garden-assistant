@@ -154,7 +154,15 @@ class WithdrawalTiming:
     latency_still_sec: float  # the same with the tool at rest (reach ended, or paused)
     hand_back_settle_sec: float  # HAND_BACK beyond the latency and the slide (may be < 0)
     advance_rate_mps: float  # the tool's advance per second of reach; inf: always a full slide
-    carry_sec: float  # the planned arm motion to the carry pose
+    carry_sec: float  # the planned arm motion to the carry pose, from the reach's start
+    # The corrections of refine-logs/R011B_PRESTATED.md (off by default):
+    carry_per_progress_sec: float = 0.0  # added to carry_sec per unit of the reach done
+    hand_back_base_m: float = 0.0  # the base's travel back during HAND_BACK, reach ended
+    base_back_still_sec: Optional[float] = None  # the retreat legs' stand; None: the timing's
+
+    def carry(self, progress: float) -> float:
+        """CARRY's duration for a request that found `progress` (0 to 1) of the reach done."""
+        return self.carry_sec + self.carry_per_progress_sec * min(1.0, max(0.0, progress))
 
     def latency(self, moving: bool) -> float:
         return self.latency_moving_sec if moving else self.latency_still_sec
@@ -189,21 +197,27 @@ def default_withdrawal(timing: "sim.SimTiming") -> WithdrawalTiming:
         carry_sec=timing.hand_back_sec + timing.carry_sec)
 
 
-WITHDRAWAL_KEYS = tuple(f.name for f in dataclasses.fields(WithdrawalTiming))
+WITHDRAWAL_KEYS = tuple(f.name for f in dataclasses.fields(WithdrawalTiming)
+                        if f.default is dataclasses.MISSING)
+WITHDRAWAL_OPTIONAL_KEYS = tuple(f.name for f in dataclasses.fields(WithdrawalTiming)
+                                 if f.default is not dataclasses.MISSING)
+
+
+SIGNED_KEYS = ("hand_back_settle_sec", "carry_per_progress_sec")
 
 
 def withdrawal_from_values(values: dict) -> WithdrawalTiming:
     """Return the checked WithdrawalTiming of a fitted mapping; ValueError naming the bad key."""
-    unknown, missing = sorted(set(values) - set(WITHDRAWAL_KEYS)), \
-        sorted(set(WITHDRAWAL_KEYS) - set(values))
+    unknown = sorted(set(values) - set(WITHDRAWAL_KEYS) - set(WITHDRAWAL_OPTIONAL_KEYS))
+    missing = sorted(set(WITHDRAWAL_KEYS) - set(values))
     if unknown or missing:
         raise ValueError(f"withdrawal timing: unknown {unknown}, missing {missing}")
     for key, value in values.items():
         if isinstance(value, bool) or not isinstance(value, (int, float)) or math.isnan(value):
             raise ValueError(f"{key} must be a number, got {value!r}")
-        if key != "hand_back_settle_sec" and value < 0.0:
+        if key not in SIGNED_KEYS and value < 0.0:
             raise ValueError(f"{key} must not be negative, got {value}")
-    return WithdrawalTiming(**{key: float(values[key]) for key in WITHDRAWAL_KEYS})
+    return WithdrawalTiming(**{key: float(value) for key, value in values.items()})
 
 
 def predict_park(base: Pose2D, standoff: core.Standoff, person: core.PersonState, kind: str,
@@ -237,7 +251,9 @@ class ContractEpisode(sim.KinematicEpisode):
         self._paused_sec = 0.0
         self.withdrawals: list[dict] = []  # one per request: times, legs, smallest clearance
         self._leg_open: Optional[tuple] = None
-        self._hand_back_sec = 0.0
+        self._hand_back_sec = self._carry_sec = 0.0
+        self._reach: Optional[tuple] = None  # (start, seconds) of the delivery's MPC move
+        self._base_step: Optional[tuple] = None  # (dx, dy, ticks left) of HAND_BACK's share
         self.refreshes = 0
         self._blocked = self._refresh = self._watch = False
         self._commitment: Optional["cc.Commitment"] = None
@@ -372,6 +388,20 @@ class ContractEpisode(sim.KinematicEpisode):
     def _paused(self) -> bool:
         return self._watch and self._pause
 
+    def _mpc_move(self, end, seconds: float) -> None:
+        if self._watch and self._reach is None:
+            self._reach = (self.now, seconds)
+        super()._mpc_move(end, seconds)
+
+    def _progress(self) -> float:
+        """How much of the delivery's reach was done (0 to 1), pauses not counted."""
+        if self._reached:
+            return 1.0
+        if self._reach is None:
+            return 0.0
+        start, seconds = self._reach
+        return min(1.0, max(0.0, (self.now - start - self._paused_sec) / seconds))
+
     def _tick(self) -> None:
         super()._tick()
         if not self._watch:
@@ -402,6 +432,7 @@ class ContractEpisode(sim.KinematicEpisode):
         self._arm, self._attempts_counted, self._watch = ARM_MPC, 0, True
         self._clocks = {CLOCK_DELIVERY: self.now}
         self._pause, self._reached, self._paused_sec = False, False, 0.0
+        self._reach = self._base_step = None
         try:
             return super()._deliver(answer)
         except _Invalidated:
@@ -423,7 +454,7 @@ class ContractEpisode(sim.KinematicEpisode):
             return leg, self.now + self._hand_back_sec
         if leg == cc.CARRY:
             self._arm = ARM_TRAJECTORY
-            return leg, self.now + self._w.carry_sec
+            return leg, self.now + self._carry_sec
         route = self.motion.plan_route(self.base, self.standoff.pre_pose, self.measured)
         self._base_back_budget = None
         if route is None:
@@ -431,7 +462,10 @@ class ContractEpisode(sim.KinematicEpisode):
         scale = self.cfg.ramp.scale_near  # the lowest scale the governor moves at
         self._base_back_budget = cc.base_back_budget(
             self.base, tuple(route), sim.GATE_SPEED_MPS * scale, sim.GATE_YAW_RATE_RPS * scale)
-        legs = [sim.ScriptedLeg(via, self._t, cc.RETREAT_TOLERANCES) for via in route]
+        still = self._w.base_back_still_sec
+        timing = self._t if still is None else dataclasses.replace(
+            self._t, leg_start_still_sec=still)
+        legs = [sim.ScriptedLeg(via, timing, cc.RETREAT_TOLERANCES) for via in route]
         return leg, legs, self.now + self._t.drive_timeout_sec
 
     def _request(self) -> None:
@@ -443,13 +477,27 @@ class ContractEpisode(sim.KinematicEpisode):
         moving = first and not self._reached and not self._pause
         motion_sec = self.now - self._clocks[CLOCK_DELIVERY] - self._paused_sec
         self._hand_back_sec = self._w.hand_back(moving, motion_sec, self._reached or not first)
+        progress = self._progress() if first else 1.0
+        self._carry_sec = self._w.carry(progress)
+        self._base_step = self._share(first)
         self.withdrawals.append({
             "attempt": self._monitor.attempts, "request_t": self.now,
-            "latency_class": MOVING if moving else STILL,
+            "latency_class": MOVING if moving else STILL, "progress": progress,
             "latency_sec": self._w.latency(moving), "legs_sec": {},
             "c_request_m": self._true_clearance(), "c_min_m": self._true_clearance(),
             "ended": None,
             "end_t": None})
+
+    def _share(self, first: bool) -> Optional[tuple]:
+        """The base's steps back during HAND_BACK: only when the request found the reach ended."""
+        pre = self.standoff.pre_pose
+        distance = math.dist(self.base[:2], pre[:2])
+        travel = min(self._w.hand_back_base_m, distance)
+        ticks = int(round(self._hand_back_sec / self._t.tick_sec))
+        if not (first and self._reached) or travel <= 0.0 or ticks < 1:
+            return None
+        f = travel / distance / ticks
+        return (pre[0] - self.base[0]) * f, (pre[1] - self.base[1]) * f, ticks
 
     def _open_leg(self, leg: Optional[str]) -> None:
         """Close the running leg's duration into its withdrawal and open `leg`'s."""
@@ -490,13 +538,25 @@ class ContractEpisode(sim.KinematicEpisode):
         """One tick of the active leg (None: waiting): (complete, hard stop, route found)."""
         if run is not None and run[0] == cc.BASE_BACK:
             return self._advance_base(run)
-        self._stand(self._t.tick_sec)
+        if run is not None and run[0] == cc.HAND_BACK and self._base_step is not None:
+            self._step_back()
+        else:
+            self._stand(self._t.tick_sec)
         if run is None:
             return False, False, True
         complete = self.now >= run[1] - TIME_EPS_SEC
         if complete:
             self._arm = ARM_TRAJECTORY if run[0] == cc.HAND_BACK else ARM_CARRY
         return complete, False, True
+
+    def _step_back(self) -> None:
+        """One tick of HAND_BACK with the base moving its share back (away from the person)."""
+        dx, dy, left = self._base_step
+        self.base = (self.base[0] + dx, self.base[1] + dy, self.base[2])
+        self._speed, self._yaw_rate = math.hypot(dx, dy) / self._t.tick_sec, 0.0
+        self._base_step = (dx, dy, left - 1) if left > 1 else None
+        self._tick()
+        self._speed = 0.0
 
     def _continue(self) -> str:
         """Carry out the continuation after the reach ended: RETURNED_MARK, ABORT_OUTCOME."""

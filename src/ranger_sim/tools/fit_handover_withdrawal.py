@@ -1,32 +1,37 @@
 #!/usr/bin/env python3
 r"""
-Fit the kinematic withdrawal to the second gate's Gazebo records and check it (R010a).
+Fit the kinematic withdrawal to Gazebo's records and check it on new cells (R011b).
 
-The form, the records, the estimator and the criteria are refine-logs/R010A_PRESTATED.md's;
-nothing here chooses among them.
+The form, the records, the estimator and the criteria are refine-logs/R011B_PRESTATED.md's
+(which keeps refine-logs/R010A_PRESTATED.md's form and adds two corrections and a line
+for CARRY). The first calibration (R011, which failed) used this tool at commit a7c1b14.
 
   python3 src/ranger_sim/tools/fit_handover_withdrawal.py fit \
       --g0b ~/.ros/handover_results/stage4_g0b \
       --d1 ~/.ros/handover_results/stage4_g0b_d1/run2 \
+      --spread ~/.ros/handover_results/stage4_spread_r1 \
       --out src/ranger_sim/config/handover_withdrawal_fit.json
   python3 src/ranger_sim/tools/fit_handover_withdrawal.py check \
       --params src/ranger_sim/config/handover_withdrawal_fit.json \
-      --g0b ~/.ros/handover_results/stage4_g0b --out ~/.ros/handover_results/stage4_r010a
+      --results ~/.ros/handover_results/stage4_r011b --out ~/.ros/handover_results/stage4_r011b
 
-fit    reads the records of the 8 fit episodes only (episode 4 from --d1, the deviation
-       D1's run), writes the five parameters and prints the fit's own residuals
-check  reads the parameter file and the records of the 4 check episodes, plays their
+fit    reads the 24 development runs (G0b's withdrawals, episode 4 from --d1, the
+       repetition in --spread), writes the parameters and prints the fit's own residuals
+check  reads the parameter file and the 12 cells of the set `calib` (for each cell the
+       first of the --results directories whose run has a request), plays their
        kinematic counterparts once, writes check.txt in --out and refuses to run where
-       one exists: exit 0 when every criterion holds in 4 of 4, 1 otherwise
+       one exists: exit 0 when every criterion holds in 12 of 12, 1 otherwise
 
-The kinematic counterpart of an episode is the kinematic episode of its condition
-(batch seed 0, rule version 2, mechanism P-M, m_park 0) playing the episode's own
-poll script. Reads files and plays kinematic episodes only. Simulation results only.
+The kinematic counterpart of a cell is the kinematic episode of its condition (batch
+seed 0, rule version 2, mechanism P-M, m_park 0) playing the cell's own poll script;
+its first withdrawal is compared with the record's first request. Reads files and plays
+kinematic episodes only. Simulation results only.
 """
 
 import argparse
 import csv
 import dataclasses
+import functools
 import importlib.util
 import json
 from pathlib import Path
@@ -48,17 +53,19 @@ sim_batch = _load("run_handover_sim_batch", PKG / "tools" / "run_handover_sim_ba
 batch, ce = sim_batch.batch, sim_batch.contract_sim
 cc, sim = ce.cc, ce.sim
 
-FIT_EPISODES = (1, 2, 3, 4, 6, 8, 9, 11)
-CHECK_EPISODES = (0, 5, 7, 10)
-D1_EPISODE = 4  # its record is the deviation D1's, not G0b's
-SEED, RULE, DECIDER, MECHANISM, M_PARK = 0, 2, "rule2", "P-M", 0.0
+WITHDRAWALS = tuple(range(12))  # a scripted set's withdrawal cells
+DEV_SET, CHECK_SET = "g0b", "calib"
+D1_EPISODE = 4  # G0b's record of it is the deviation D1's
+SEED, DECIDER, MECHANISM, M_PARK = 0, "rule2", "P-M", 0.0
 RECORDS_NAME, ROWS_NAME, CHECK_NAME = "episodes.withdrawal.jsonl", "episodes.csv", "check.txt"
 WITHDRAWN, RETURNED = "withdrawn", "returned"
 EARLY, MIDDLE, LATE = "early", "middle", "late"
-# The criteria of G0B_PRESTATED.md ("Calibration (R010a)").
+# The criteria of R011B_PRESTATED.md ("The check").
 LATENCY_TOL_SEC = 0.25
 DURATION_TOL_FRACTION, DURATION_TOL_SEC = 0.20, 1.0
-CLEARANCE_TOL_M = 0.03
+CLEARANCE_LOST_TOL_M = 0.02
+MOVING_SPEED_MPS = 0.01  # a base speed above this is the base moving
+BASE_BACK_MIN_TRAVEL_M = 0.02  # a BASE_BACK that travelled less tells no start time
 
 
 @dataclasses.dataclass(frozen=True)
@@ -71,7 +78,15 @@ class Observation:
     carry_sec: float
     base_back_sec: float
     duration_sec: float  # the request to `returned`
+    c_request_m: float
     c_min_m: float
+    hand_back_base_m: Optional[float] = None  # Gazebo: the base's travel during HAND_BACK
+    base_back_travel_m: Optional[float] = None  # Gazebo: its travel during BASE_BACK
+    base_back_start_sec: Optional[float] = None  # Gazebo: BASE_BACK's start to the base moving
+
+    @property
+    def clearance_lost_m(self) -> float:
+        return self.c_request_m - self.c_min_m
 
 
 @dataclasses.dataclass(frozen=True)
@@ -84,6 +99,18 @@ class Cell:
     @property
     def latency_class(self) -> str:
         return ce.STILL if self.phase == LATE or self.paused else ce.MOVING
+
+
+@dataclasses.dataclass(frozen=True)
+class Run:
+    """One Gazebo run of a cell, with the kinematic reach's progress at its request."""
+
+    label: str
+    set_name: str
+    episode: int
+    cell: Cell
+    seen: Observation
+    progress: float
 
 
 def cell_of(poll_script: str) -> Cell:
@@ -101,107 +128,159 @@ def cell_of(poll_script: str) -> Cell:
     return Cell(EARLY if request.start <= batch.G0_EARLY_SEC else MIDDLE, paused)
 
 
-def cells(episodes: tuple) -> dict:
-    scripts = {e["episode_id"]: e["poll_script"] for e in batch.g0b_episodes(SEED)}
-    return {episode: cell_of(scripts[episode]) for episode in episodes}
+@functools.lru_cache(maxsize=None)
+def _episodes(set_name: str) -> tuple:
+    return tuple(batch.SETS[set_name](SEED))
+
+
+def cells(set_name: str, episodes: tuple = WITHDRAWALS) -> dict:
+    return {e: cell_of(_episodes(set_name)[e]["poll_script"]) for e in episodes}
 
 
 # ---- Gazebo's records ---------------------------------------------------------------------
 
 
-def _final(items: list[dict], episode: int) -> Optional[dict]:
-    """The item of `episode` (repetition 0) with the highest attempt, or None."""
+def _final(items: list[dict], episode: int, repetition: int) -> Optional[dict]:
+    """The item of `episode` in `repetition` with the highest attempt, or None."""
     mine = [i for i in items if int(i["episode_id"]) == episode
-            and int(i.get("repetition") or 0) == 0]
+            and int(i.get("repetition") or 0) == repetition]
     return max(mine, key=lambda i: int(i.get("attempt") or 0)) if mine else None
 
 
-def observe(directory: Path, episode: int) -> Observation:
-    """Return what `episode`'s final attempt in `directory` showed; ValueError when unusable."""
-    with (directory / ROWS_NAME).open(newline="") as handle:
+def observe(directory: Path, episode: int, repetition: int = 0) -> Optional[Observation]:
+    """
+    Return what `episode`'s final attempt in `directory` showed.
+
+    None when that attempt has no request (no row, no record, or a record without a
+    measure): the run is not a measurement of a withdrawal.
+    """
+    rows_file, records_file = directory / ROWS_NAME, directory / RECORDS_NAME
+    if not rows_file.exists() or not records_file.exists():
+        return None
+    with rows_file.open(newline="") as handle:
         row = _final([r for r in csv.DictReader(handle) if r["episode_id"] == str(episode)],
-                     episode)
-    with (directory / RECORDS_NAME).open() as handle:
-        # Only this episode's lines are parsed: the fit never holds a check episode's record.
-        records = [json.loads(line) for line in handle
-                   if f'"episode_id": {episode},' in line or f'"episode_id": {episode}}}' in line]
-    record = _final(records, episode)
-    if row is None or record is None:
-        raise ValueError(f"episode {episode}: no row or no record in {directory}")
-    if int(record["attempt"]) != int(row["attempt"]):
-        raise ValueError(f"episode {episode}: the record is not of the row's attempt")
+                     episode, repetition)
+    with records_file.open() as handle:
+        # Only this episode's lines are parsed.
+        records = [json.loads(line) for line in handle if f'"episode_id": {episode},' in line]
+    record = _final(records, episode, repetition)
+    if row is None or record is None or int(record["attempt"]) != int(row["attempt"]) \
+            or not record["measures"]:
+        return None
     return observation(record, row["outcome"])
 
 
+def _travel(samples: list[dict]) -> float:
+    return sum((b["t"] - a["t"]) * a["base_speed_mps"] for a, b in zip(samples, samples[1:]))
+
+
+def _leg_samples(record: dict, attempt: int, leg: str) -> tuple[Optional[float], list[dict]]:
+    """The start of `leg` in the request's attempt and the samples inside it."""
+    times = {e["event"]: e["t"] for e in record.get("events", [])
+             if e.get("leg") == leg and e.get("attempt") == attempt}
+    start, end = times.get("leg_start"), times.get("leg_end")
+    if start is None or end is None:
+        return None, []
+    return start, [s for s in record.get("samples", []) if start <= s["t"] <= end]
+
+
 def observation(record: dict, outcome: str) -> Observation:
-    """Return the Observation of a recorder's record with one request."""
-    measures = record["measures"]
-    if len(measures) != 1:
-        raise ValueError(f"episode {record['episode_id']}: {len(measures)} requests, not 1")
-    m = measures[0]
+    """Return the Observation of a record's first request (its later ones are not read)."""
+    m = record["measures"][0]
     legs = m["legs_sec"]
-    needed = (m["hand_back_latency_sec"], m["c_min_m"], *(legs.get(leg) for leg in cc.LEGS))
+    needed = (m["hand_back_latency_sec"], m["c_min_m"], m["c_request_m"], m["end_t"])
     if any(value is None for value in needed):
-        raise ValueError(f"episode {record['episode_id']}: a measure is missing")
+        # A request whose withdrawal did not finish: not completed, and no criterion
+        # holds against a missing value.
+        nan = float("nan")
+        return Observation(completed=False, latency_sec=nan, hand_back_sec=nan,
+                           carry_sec=nan, base_back_sec=nan, duration_sec=nan,
+                           c_request_m=nan, c_min_m=nan)
+    _, slide = _leg_samples(record, m["attempt"], cc.HAND_BACK)
+    start, back = _leg_samples(record, m["attempt"], cc.BASE_BACK)
+    moving = [s["t"] for s in back if s["base_speed_mps"] > MOVING_SPEED_MPS]
     return Observation(
         completed=outcome == WITHDRAWN and m["ended"] == RETURNED,
-        latency_sec=m["hand_back_latency_sec"], hand_back_sec=legs[cc.HAND_BACK],
-        carry_sec=legs[cc.CARRY], base_back_sec=legs[cc.BASE_BACK],
-        duration_sec=m["end_t"] - m["request_t"], c_min_m=m["c_min_m"])
+        latency_sec=m["hand_back_latency_sec"],
+        hand_back_sec=legs.get(cc.HAND_BACK, float("nan")),
+        carry_sec=legs.get(cc.CARRY, float("nan")),
+        base_back_sec=legs.get(cc.BASE_BACK, float("nan")),
+        duration_sec=m["end_t"] - m["request_t"],
+        c_request_m=m["c_request_m"], c_min_m=m["c_min_m"],
+        hand_back_base_m=_travel(slide) if len(slide) > 1 else None,
+        base_back_travel_m=_travel(back) if len(back) > 1 else None,
+        base_back_start_sec=moving[0] - start if moving else None)
 
 
-def observations(g0b: Path, d1: Optional[Path], episodes: tuple) -> dict:
-    """Return {episode: Observation}; episode 4 is read from `d1` (the deviation's run)."""
-    if D1_EPISODE in episodes and d1 is None:
-        raise ValueError("episode 4 is the deviation D1's: --d1 is needed")
-    return {e: observe(d1 if e == D1_EPISODE else g0b, e) for e in episodes}
+def development_runs(g0b: Path, d1: Path, spread: Path) -> list[Run]:
+    """Return the 24 development runs; ValueError when one has no request."""
+    cell = cells(DEV_SET)
+    runs = []
+    for label, directory, repetition, episodes in (
+            ("G0b", g0b, 0, tuple(e for e in WITHDRAWALS if e != D1_EPISODE)),
+            ("D1", d1, 0, (D1_EPISODE,)), ("repetition", spread, 1, WITHDRAWALS)):
+        for episode in episodes:
+            seen = observe(directory, episode, repetition)
+            if seen is None:
+                raise ValueError(f"{label}: episode {episode} has no request in {directory}")
+            runs.append(Run(label, DEV_SET, episode, cell[episode], seen,
+                            progress_of(DEV_SET, episode)))
+    return runs
 
 
 # ---- the fit ------------------------------------------------------------------------------
 
 
-def fit(observed: dict, cell: dict) -> tuple[dict, list[str]]:
+def fit(runs: list[Run]) -> tuple[dict, list[str]]:
     """
-    Return the five parameters and the fit's notes (R010A_PRESTATED.md, "The form").
+    Return the parameters and the fit's notes (R011B_PRESTATED.md, "The corrections").
 
-    Every parameter is an arithmetic mean over the episodes named for it there.
+    Each is an arithmetic mean over the runs named for it there, except CARRY's two,
+    a least-squares line in the kinematic reach's progress at the request.
     """
     def mean(values: list[float], what: str) -> float:
         if not values:
-            raise ValueError(f"no fit episode for {what}")
+            raise ValueError(f"no run for {what}")
         return statistics.fmean(values)
 
-    of_class = {name: [e for e in observed if cell[e].latency_class == name]
-                for name in (ce.MOVING, ce.STILL)}
-    latency = {name: mean([observed[e].latency_sec for e in members], f"the {name} latency")
-               for name, members in of_class.items()}
+    latency = {name: mean([r.seen.latency_sec for r in runs if r.cell.latency_class == name],
+                          f"the {name} latency") for name in (ce.MOVING, ce.STILL)}
     full = ce.slide_sec(sim.RETREAT_DISTANCE_M)
-    late = [e for e in observed if cell[e].phase == LATE]
-    settle = mean([observed[e].hand_back_sec - latency[cell[e].latency_class] - full
-                   for e in late], "the settling")
-    early = [e for e in observed if cell[e].phase == EARLY and not cell[e].paused]
-    advanced = {e: (observed[e].hand_back_sec - latency[ce.MOVING] - settle)
-                * sim.RETREAT_SPEED_MPS + ce.HAND_BACK_SHORT_M for e in early}
-    rate = mean(list(advanced.values()), "the advance") / batch.G0_EARLY_SEC
-    notes = [f"moving: {of_class[ce.MOVING]}; still: {of_class[ce.STILL]}; "
-             f"late: {late}; early: {early}"]
-    for episode, value in advanced.items():
-        supported = value < sim.RETREAT_DISTANCE_M - 1e-6
-        notes.append(f"episode {episode}: advanced {value:.4f} m at the early request"
-                     + ("" if supported else " (NOT below the retreat distance: the "
-                        "constant-rate assumption is not supported by this episode)"))
+    late = [r for r in runs if r.cell.phase == LATE]
+    settle = mean([r.seen.hand_back_sec - latency[r.cell.latency_class] - full for r in late],
+                  "the settling")
+    early = [r for r in runs if r.cell.phase == EARLY and not r.cell.paused]
+    advanced = [(r, (r.seen.hand_back_sec - latency[ce.MOVING] - settle)
+                 * sim.RETREAT_SPEED_MPS + ce.HAND_BACK_SHORT_M) for r in early]
+    rate = mean([a for _, a in advanced], "the advance") / batch.G0_EARLY_SEC
+    notes = [f"{r.label} episode {r.episode}: advanced {a:.4f} m at the early request"
+             + ("" if a < sim.RETREAT_DISTANCE_M - 1e-6 else " (NOT below the retreat "
+                "distance: the constant-rate assumption is not supported by this run)")
+             for r, a in advanced]
+    if len({r.progress for r in runs}) < 2:
+        raise ValueError("CARRY's line needs runs at two different progresses")
+    line = statistics.linear_regression([r.progress for r in runs],
+                                        [r.seen.carry_sec for r in runs])
+    shares = [r.seen.hand_back_base_m for r in late if r.seen.hand_back_base_m is not None]
+    starts = [r.seen.base_back_start_sec for r in runs
+              if r.seen.base_back_start_sec is not None
+              and (r.seen.base_back_travel_m or 0.0) >= BASE_BACK_MIN_TRAVEL_M]
     params = {"latency_moving_sec": latency[ce.MOVING], "latency_still_sec": latency[ce.STILL],
               "hand_back_settle_sec": settle, "advance_rate_mps": rate,
-              "carry_sec": mean([o.carry_sec for o in observed.values()], "the carry")}
+              "carry_sec": line.intercept, "carry_per_progress_sec": line.slope,
+              "hand_back_base_m": mean(shares, "the base's share of HAND_BACK"),
+              "base_back_still_sec": mean(starts, "BASE_BACK's start")}
+    notes.append(f"the base's share: {len(shares)} late runs; BASE_BACK's start: "
+                 f"{len(starts)} runs")
     return {key: round(value, 4) for key, value in params.items()}, notes
 
 
 # ---- the kinematic counterpart ------------------------------------------------------------
 
 
-def counterpart(episode: int, timing) -> tuple[Optional[Observation], str]:
-    """Play `episode`'s kinematic counterpart; its first withdrawal and its latency class."""
-    source = batch.g0b_episodes(SEED)[episode]
+def counterpart(set_name: str, episode: int, timing) -> tuple[Optional[Observation], str, float]:
+    """Play a cell's kinematic counterpart: its first withdrawal, latency class and progress."""
+    source = _episodes(set_name)[episode]
     contract = cc.Contract(MECHANISM, M_PARK)
     spec = sim_batch.select_specs("baseline", DECIDER, [0], SEED, [source["condition"]],
                                   contract=contract)[0]
@@ -210,35 +289,45 @@ def counterpart(episode: int, timing) -> tuple[Optional[Observation], str]:
                                 ce.parse_script(source["poll_script"]))
     ce.play(played)
     if not played.withdrawals:
-        return None, ""
+        return None, "", 0.0
     w = played.withdrawals[0]
     legs = w["legs_sec"]
-    return Observation(
+    seen = Observation(
         completed=w["ended"] == RETURNED, latency_sec=w["latency_sec"],
         hand_back_sec=legs.get(cc.HAND_BACK, float("nan")),
         carry_sec=legs.get(cc.CARRY, float("nan")),
         base_back_sec=legs.get(cc.BASE_BACK, float("nan")),
-        duration_sec=w["end_t"] - w["request_t"], c_min_m=w["c_min_m"]), w["latency_class"]
+        duration_sec=w["end_t"] - w["request_t"],
+        c_request_m=w["c_request_m"], c_min_m=w["c_min_m"])
+    return seen, w["latency_class"], w["progress"]
 
 
-def criteria(gazebo: Observation, kinematic: Optional[Observation]) -> list[tuple]:
+@functools.lru_cache(maxsize=None)
+def progress_of(set_name: str, episode: int) -> float:
+    """The kinematic reach's progress at a cell's request (no parameter changes it)."""
+    seen, _, progress = counterpart(set_name, episode, ce.default_withdrawal(sim.SimTiming()))
+    if seen is None:
+        raise ValueError(f"{set_name} episode {episode}: the counterpart has no request")
+    return progress
+
+
+def criteria(gazebo: Optional[Observation], kinematic: Optional[Observation]) -> list[tuple]:
     """Return the four criteria as (name, gazebo, kinematic, tolerance, holds)."""
-    if kinematic is None:
-        return [("completion", gazebo.completed, None, "equal", False)]
+    if gazebo is None or kinematic is None:
+        return [("completion", None if gazebo is None else gazebo.completed,
+                 None if kinematic is None else kinematic.completed, "equal", False)]
     duration_tol = max(DURATION_TOL_FRACTION * gazebo.duration_sec, DURATION_TOL_SEC)
 
-    def within(a: float, b: float, tolerance: float) -> bool:
-        return abs(a - b) <= tolerance + 1e-9
+    def line(name: str, a: float, b: float, tolerance: float) -> tuple:
+        return name, a, b, round(tolerance, 3), abs(a - b) <= tolerance + 1e-9
 
     return [
         ("completion", gazebo.completed, kinematic.completed, "equal",
          gazebo.completed == kinematic.completed),
-        ("latency_sec", gazebo.latency_sec, kinematic.latency_sec, LATENCY_TOL_SEC,
-         within(gazebo.latency_sec, kinematic.latency_sec, LATENCY_TOL_SEC)),
-        ("duration_sec", gazebo.duration_sec, kinematic.duration_sec, round(duration_tol, 3),
-         within(gazebo.duration_sec, kinematic.duration_sec, duration_tol)),
-        ("c_min_m", gazebo.c_min_m, kinematic.c_min_m, CLEARANCE_TOL_M,
-         within(gazebo.c_min_m, kinematic.c_min_m, CLEARANCE_TOL_M)),
+        line("latency_sec", gazebo.latency_sec, kinematic.latency_sec, LATENCY_TOL_SEC),
+        line("duration_sec", gazebo.duration_sec, kinematic.duration_sec, duration_tol),
+        line("clearance_lost_m", gazebo.clearance_lost_m, kinematic.clearance_lost_m,
+             CLEARANCE_LOST_TOL_M),
     ]
 
 
@@ -246,62 +335,82 @@ def _number(value) -> str:
     return f"{value:.3f}" if isinstance(value, float) else str(value)
 
 
-def compare(observed: dict, cell: dict, timing) -> tuple[list[str], bool]:
-    """Play each episode's counterpart; return the report's lines and whether all hold."""
-    lines, all_hold = [], True
-    for episode in sorted(observed):
-        gazebo = observed[episode]
-        kinematic, kinematic_class = counterpart(episode, timing)
-        script_class = cell[episode].latency_class
-        differs = "" if kinematic_class == script_class else \
-            f" (the script's class is {script_class}: the kinematic state is used)"
-        lines.append(f"episode {episode} ({cell[episode].phase}"
-                     f"{', from a pause' if cell[episode].paused else ''}; "
-                     f"kinematic latency class {kinematic_class or 'none'}{differs})")
-        for name, a, b, tolerance, holds in criteria(gazebo, kinematic):
-            all_hold = all_hold and holds
-            difference = "" if isinstance(a, bool) or b is None else f" diff {b - a:+.3f}"
-            lines.append(f"  {'ok  ' if holds else 'FAIL'} {name}: Gazebo {_number(a)}, "
-                         f"kinematic {_number(b)},{difference} tolerance {tolerance}")
-        if kinematic is not None:
-            lines.append("  legs (not criteria): " + ", ".join(
-                f"{name} Gazebo {_number(a)} / kinematic {_number(b)}" for name, a, b in (
-                    ("HAND_BACK", gazebo.hand_back_sec, kinematic.hand_back_sec),
-                    ("CARRY", gazebo.carry_sec, kinematic.carry_sec),
-                    ("BASE_BACK", gazebo.base_back_sec, kinematic.base_back_sec))))
+def compare(label: str, set_name: str, episode: int, cell: Cell,
+            gazebo: Optional[Observation], timing) -> tuple[list[str], bool]:
+    """Play a cell's counterpart; return its lines of the report and whether all hold."""
+    kinematic, kinematic_class, _ = counterpart(set_name, episode, timing)
+    differs = "" if kinematic_class == cell.latency_class else \
+        f" (the script's class is {cell.latency_class}: the kinematic state is used)"
+    lines = [f"{label} episode {episode} ({cell.phase}{', from a pause' if cell.paused else ''}"
+             f"; kinematic latency class {kinematic_class or 'none'}{differs})"]
+    if gazebo is None:
+        lines.append("  no run with a request")
+    all_hold = True
+    for name, a, b, tolerance, holds in criteria(gazebo, kinematic):
+        all_hold = all_hold and holds
+        both = isinstance(a, float) and isinstance(b, float)
+        lines.append(f"  {'ok  ' if holds else 'FAIL'} {name}: Gazebo {_number(a)}, kinematic "
+                     f"{_number(b)},{f' diff {b - a:+.3f}' if both else ''} tolerance {tolerance}")
+    if gazebo is not None and kinematic is not None:
+        lines.append("  not judged: " + ", ".join(
+            f"{name} Gazebo {_number(a)} / kinematic {_number(b)}" for name, a, b in (
+                ("c_min_m", gazebo.c_min_m, kinematic.c_min_m),
+                ("HAND_BACK", gazebo.hand_back_sec, kinematic.hand_back_sec),
+                ("CARRY", gazebo.carry_sec, kinematic.carry_sec),
+                ("BASE_BACK", gazebo.base_back_sec, kinematic.base_back_sec))))
     return lines, all_hold
 
 
 # ---- the command line ---------------------------------------------------------------------
 
 
-def run_fit(g0b: Path, d1: Path, out: Path) -> int:
-    cell = cells(FIT_EPISODES)
-    observed = observations(g0b, d1, FIT_EPISODES)
-    params, notes = fit(observed, cell)
+def run_fit(g0b: Path, d1: Path, spread: Path, out: Path) -> int:
+    runs = development_runs(g0b, d1, spread)
+    params, notes = fit(runs)
     out.write_text(json.dumps(params, indent=2, sort_keys=True) + "\n")
-    lines, _ = compare(observed, cell, ce.withdrawal_from_values(params))
+    timing = ce.withdrawal_from_values(params)
+    report, held = [], 0
+    for run in runs:
+        lines, all_hold = compare(run.label, run.set_name, run.episode, run.cell, run.seen,
+                                  timing)
+        report += lines
+        held += all_hold
     print("\n".join([f"parameters ({out}):", json.dumps(params, sort_keys=True), *notes,
-                     "the fit's own residuals (they decide nothing):", *lines]))
+                     "the fit's own residuals (they decide nothing):", *report,
+                     f"{held} of {len(runs)} development runs hold every criterion"]))
     return 0
 
 
-def run_check(params_file: Path, g0b: Path, out: Path) -> int:
+def first_with_request(directories: list[Path], episode: int) -> Optional[Observation]:
+    """What the first directory whose run of `episode` has a request showed, or None."""
+    for directory in directories:
+        seen = observe(directory, episode)
+        if seen is not None:
+            return seen
+    return None
+
+
+def run_check(params_file: Path, results: list[Path], out: Path) -> int:
     report = out / CHECK_NAME
     if report.exists():
         print(f"{report} exists: the check is run one time", file=sys.stderr)
         return 2
     timing = ce.withdrawal_from_values(json.loads(params_file.read_text()))
-    cell = cells(CHECK_EPISODES)
-    lines, all_hold = compare(observations(g0b, None, CHECK_EPISODES), cell, timing)
-    verdict = ("R010a check: every criterion holds in 4 of 4" if all_hold
-               else "R010a check: FAILED (a criterion does not hold)")
+    lines, held = [], 0
+    for episode, cell in cells(CHECK_SET).items():
+        cell_lines, all_hold = compare(CHECK_SET, CHECK_SET, episode, cell,
+                                       first_with_request(results, episode), timing)
+        lines += cell_lines
+        held += all_hold
+    total = len(WITHDRAWALS)
+    verdict = (f"R011b check: every criterion holds in {held} of {total}" if held == total
+               else f"R011b check: NOT PASSED ({held} of {total} cells hold every criterion)")
     out.mkdir(parents=True, exist_ok=True)
     text = "\n".join([f"parameters: {json.dumps(dataclasses.asdict(timing), sort_keys=True)}",
                       *lines, verdict]) + "\n"
     report.write_text(text)
     print(text, end="")
-    return 0 if all_hold else 1
+    return 0 if held == total else 1
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -310,16 +419,20 @@ def main(argv: Optional[list[str]] = None) -> int:
     fit_mode = modes.add_parser("fit")
     fit_mode.add_argument("--g0b", type=Path, required=True, help="G0b's result directory")
     fit_mode.add_argument("--d1", type=Path, required=True, help="the deviation D1's run")
+    fit_mode.add_argument("--spread", type=Path, required=True, help="the repetition's")
     fit_mode.add_argument("--out", type=Path, required=True, help="the parameter file")
     check_mode = modes.add_parser("check")
     check_mode.add_argument("--params", type=Path, required=True)
-    check_mode.add_argument("--g0b", type=Path, required=True)
+    check_mode.add_argument("--results", type=Path, nargs="+", required=True,
+                            help="the calib runs' directories, the first run first")
     check_mode.add_argument("--out", type=Path, required=True, help="directory of check.txt")
     args = parser.parse_args(argv)
     try:
         if args.mode == "fit":
-            return run_fit(args.g0b.expanduser(), args.d1.expanduser(), args.out.expanduser())
-        return run_check(args.params.expanduser(), args.g0b.expanduser(), args.out.expanduser())
+            return run_fit(args.g0b.expanduser(), args.d1.expanduser(),
+                           args.spread.expanduser(), args.out.expanduser())
+        return run_check(args.params.expanduser(), [d.expanduser() for d in args.results],
+                         args.out.expanduser())
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

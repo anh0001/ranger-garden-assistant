@@ -300,15 +300,15 @@ def g0_interruption_script(leg: str, start: float, end: float) -> list[dict]:
             _override("recoverable", False, leg, start, end)]
 
 
-def g0_episodes(seed: int, repetition: int = 0,
-                gate_conditions: tuple = G0_CONDITIONS) -> list[dict]:
+def g0_episodes(seed: int, repetition: int = 0, gate_conditions: tuple = G0_CONDITIONS,
+                paused_conditions: tuple = G0_PAUSED_CONDITIONS) -> list[dict]:
     """
     Return a gate's 16 episodes: 12 scripted withdrawals, then the 4 interruption checks.
 
     Episode 3 * i + j is condition gate_conditions[i] with the request early, in the
     middle and late (j = 0, 1, 2); episodes 12 to 15 are G0_INTERRUPTIONS on
     G0_INTERRUPTION_CONDITION. Each keeps its condition's person and seed. The middle
-    request of gate_conditions[0] and [2] starts from a governor pause.
+    request of the conditions in `paused_conditions` starts from a governor pause.
     """
     conditions = {e["episode_id"]: e for e in baseline_episodes(seed, repetition)}
     episodes = []
@@ -321,7 +321,7 @@ def g0_episodes(seed: int, repetition: int = 0,
 
     for condition in gate_conditions:
         for phase in ("early", "middle", "late"):
-            paused = phase == "middle" and condition in G0_PAUSED_CONDITIONS
+            paused = phase == "middle" and condition in paused_conditions
             add(condition, f"{phase}{' from a pause' if paused else ''}",
                 g0_script(phase, paused))
     for label, leg, start, end in G0_INTERRUPTIONS:
@@ -334,9 +334,22 @@ def g0b_episodes(seed: int, repetition: int = 0) -> list[dict]:
     return g0_episodes(seed, repetition, G0B_CONDITIONS)
 
 
+# refine-logs/R011B_PRESTATED.md: conditions no gate has used, each a handover in 3 of 3
+# of Stage 0.5's runs under rule 2. Only its 12 withdrawals (episodes 0 to 11) are run.
+CALIB_CONDITIONS = (4, 9, 16, 25)
+CALIB_PAUSED_CONDITIONS = (4, 16)  # the first and the third, as in the gates
+
+
+def calib_episodes(seed: int, repetition: int = 0) -> list[dict]:
+    """Return the calibration check's episodes: g0_episodes on CALIB_CONDITIONS."""
+    return g0_episodes(seed, repetition, CALIB_CONDITIONS, CALIB_PAUSED_CONDITIONS)
+
+
 SETS = {"baseline": baseline_episodes, "faults": fault_episodes,
-        "faults_late": late_fault_episodes, "g0": g0_episodes, "g0b": g0b_episodes}
-SCRIPTED_SETS = ("g0", "g0b")  # their episodes carry their own poll script; they need the monitor
+        "faults_late": late_fault_episodes, "g0": g0_episodes, "g0b": g0b_episodes,
+        "calib": calib_episodes}
+# Their episodes carry their own poll script; they need the monitor.
+SCRIPTED_SETS = ("g0", "g0b", "calib")
 # Stage 2: the occupied cue per episode; "agree": busy hands exactly when no hand extends.
 OCCUPIED_CHOICES = ("false", "true", "agree")
 # A learned policy keeps rule version 2's routes and speed scale (POLICY_RULE_VERSION).
