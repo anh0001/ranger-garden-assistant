@@ -633,6 +633,39 @@ episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
       tells the kinds apart; code and unit tests at commit `334f923`, before the
       approval. One objection to it is recorded in the note.
 
+32. **G0b was run and failed: a hard failure by the note, from one episode that never
+    reached the delivery (2026-12-04, commit `047898b`; the note's checksum
+    `9fc91cf0...` unchanged).** Judged by `judge_handover_g0.py --note g0b`; the verdict is
+    in `~/.ros/handover_results/stage4_g0b/judgement.txt`. Nothing was tuned or re-run.
+    - **Episode 4 (condition 8, middle) had no request.** Its first attempt ended
+      `bringup_failed` (the grasp fixture could not detach every object at startup,
+      twice); the batch tool's retry ended `failed` at the step "attach object", in the
+      pick, before the transit and the delivery. The note says an episode in which no
+      request comes fails, runs an episode again only when every attempt is
+      `bringup_failed`, and counts any other outcome without a request as a hard
+      failure. So G0b is a hard failure. **The note did not foresee a failed pick**: it
+      has a rule for a simulator that does not come up and one for a stop before the
+      request, and none for the pick. That is a gap in the note as written, not a
+      measurement of the withdrawal.
+    - **The other 15 episodes meet every condition.** The 11 withdrawals with a request:
+      latency 0.32 to 0.75 s (late requests 0.32 to 0.50 s; 0.83 to 1.02 s in G0); one
+      request each, HAND_BACK 2.9 to 4.3 s, CARRY 2.1 to 3.2 s, BASE_BACK 0.1 to 6.8 s,
+      request to `returned` 5.2 to 14.0 s; smallest clearance 0.227 m; no hard-layer
+      stop, violation columns 0, the scale at the MPC never above the requested one;
+      `dc_G0b_max` 0.0067 m. The two pause episodes meet both pause conditions. The four
+      interruption checks are met.
+    - **The declared via-point case came.** Episode 8 (condition 20, late) retreated by
+      a route of 2 legs, budget 12.1 s, BASE_BACK 6.8 s, one request. The other 14
+      retreats had one leg (budgets 3.3 to 5.8 s). The standstill of G0's episode 1 did
+      not come back (episode 1 here: BASE_BACK 1.4 s); its cause stays unconfirmed.
+    - Retries by the batch tool, reported: episodes 10, 11 and 12 are second attempts
+      after a `bringup_failed`; episode 4 as above.
+    - **By the note's stop rule the scripted withdrawal above the unchanged MPC stops
+      here and no third gate is written.** What the note leaves to the user is the
+      choice between kinematic-only claims and a different mechanism. Whether a failed
+      pick in one episode is what that rule was meant to act on is the user's to say;
+      nothing is re-run and R010a is not started before that.
+
 ## Final Checklist
 
 - [x] Main paper tables are covered (Tables 1 to 5)
