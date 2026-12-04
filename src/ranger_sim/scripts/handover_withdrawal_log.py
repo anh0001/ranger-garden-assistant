@@ -17,6 +17,9 @@ A record holds
             requests it, as handover_safety sends it to the MPC (never above
             the request), and handover_safety's reason when it lowers it
   measures  one entry per request (measures()), for G0's calibration
+  safety_stop_times  when handover_safety went from OK to STOP, over the whole
+            episode (also before the first event), so that a stop can be placed
+            before or after the request
 
 The acceptance of G0 is not decided here: which clearance, which threshold of
 "first motion away" and which times count are the pre-stated note's choices.
@@ -33,6 +36,7 @@ LEG_START, LEG_END = "leg_start", "leg_end"
 EVENTS = (REQUEST, LEG_START, LEG_END, CANCEL, PAUSE, RETURNED, ABORTED)
 ENDS = (CANCEL, RETURNED, ABORTED)  # what ends the attempt a request began
 PAUSED = "PAUSED"  # whole_body_mpc's state while the speed scale holds it
+STOP = "STOP"  # handover_safety's state while the hard layer stops the robot
 MOTION_THRESHOLD_M = 0.01  # the tool's first motion away from the person
 SUFFIX = ".withdrawal.jsonl"
 PRE_ROLL_SEC = 1.0  # the samples kept from before the first event
@@ -74,6 +78,8 @@ class WithdrawalLog:
         self._scale_request: Optional[float] = None
         self._scale_mpc: Optional[float] = None
         self._scale_reason: Optional[str] = None
+        self._safety_stopped = False
+        self.safety_stop_times: list[float] = []
 
     def on_event(self, event: dict) -> None:
         if not self.events:
@@ -109,6 +115,13 @@ class WithdrawalLog:
     def on_scale_reason(self, reason: str) -> None:
         self._scale_reason = reason
 
+    def on_safety_state(self, state: str, now: float) -> None:
+        """Take /handover_safety/state at `now`; an OK -> STOP edge is kept with its time."""
+        stopped = state.startswith(STOP)
+        if stopped and not self._safety_stopped:
+            self.safety_stop_times.append(round(now, 3))
+        self._safety_stopped = stopped
+
     def _tool_distance(self) -> Optional[float]:
         if self._tcp is None or self._person_xy is None:
             return None
@@ -139,6 +152,7 @@ class WithdrawalLog:
         return {"episode_id": episode_id, "repetition": repetition, "attempt": attempt,
                 "motion_threshold_m": motion_threshold, "events": self.events,
                 "samples": self.samples,
+                "safety_stop_times": list(self.safety_stop_times),
                 "scale_excess": scale_excess(self.samples),
                 "measures": measures(self.events, self.samples, motion_threshold)}
 

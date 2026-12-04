@@ -414,3 +414,73 @@ def test_the_command_judges_by_the_note_it_is_given(tmp_path, capsys):
     assert capsys.readouterr().out.rstrip().endswith("G0: hard failure")
     assert judge.main(["--note", "g0b", str(tmp_path)]) == 0
     assert capsys.readouterr().out.rstrip().endswith("G0b: passed")
+
+
+# ---- the second gate: a hard-layer stop before the request ----------------------------------
+
+STOPPED_ROW = {**ROW, "safety_stops": "1"}
+
+
+def _with_stops(record, times):
+    return {**record, "safety_stop_times": times}
+
+
+def test_a_stop_before_the_request_is_its_own_failure_under_the_second_gate():
+    record = _with_stops(_legs(), [4.0])  # the request is at 10.0
+
+    first = judge.judge_withdrawal(STOPPED_ROW, _with_stops(_withdrawal(), [4.0]), False)
+    second = judge.judge_withdrawal(STOPPED_ROW, record, False, judge.G0B)
+
+    assert _failed(first) == ["no hard-layer stop"]  # the first gate: as it was
+    assert _failed(second) == [judge.STOP_BEFORE]
+
+
+@pytest.mark.parametrize("times", [[12.0], [4.0, 12.0], [9.95], [], None])
+def test_a_stop_from_the_request_on_or_without_a_time_stays_the_hard_layers(times):
+    record = _legs() if times is None else _with_stops(_legs(), times)
+
+    failed = _failed(judge.judge_withdrawal(STOPPED_ROW, record, False, judge.G0B))
+
+    assert failed == ["no hard-layer stop"]
+
+
+def test_an_episode_that_ended_stopped_before_any_request_is_a_stop_before_the_request():
+    row = {**STOPPED_ROW, "outcome": "stopped"}
+
+    assert _failed(judge.judge_withdrawal(row, None, False, judge.G0B)) == [judge.STOP_BEFORE]
+    assert _failed(judge.judge_interruption(13, row, None, judge.G0B)) == [judge.STOP_BEFORE]
+    # The first gate, and any other outcome without a request, as before.
+    assert _failed(judge.judge_withdrawal(row, None, False)) == [
+        "a request came", "no hard-layer stop"]
+    failed = _failed(judge.judge_withdrawal({**STOPPED_ROW, "outcome": "failed"}, None, False,
+                                            judge.G0B))
+    assert failed == ["a request came", "no hard-layer stop"]
+
+
+def test_a_stop_before_the_request_does_not_excuse_a_violation():
+    row = {**STOPPED_ROW, "outcome": "stopped", "viol_stop_distance_sec": "0.2"}
+
+    assert _failed(judge.judge_withdrawal(row, None, False, judge.G0B)) == [
+        judge.STOP_BEFORE, "violation columns 0"]
+
+
+def test_an_interruption_with_a_stop_before_its_request_is_judged_on_the_rest():
+    _, records = _all_passing()
+    record = _with_stops(records[13], [4.0])
+
+    assert _failed(judge.judge_interruption(13, STOPPED_ROW, record, judge.G0B)) == [
+        judge.STOP_BEFORE]
+    assert _failed(judge.judge_interruption(13, STOPPED_ROW, _with_stops(records[13], [20.0]),
+                                            judge.G0B)) == ["no hard-layer stop"]
+
+
+def test_the_verdict_names_a_stop_before_the_request_and_nothing_harder():
+    rows, records = _all_passing()
+    rows[13] = dict(STOPPED_ROW)
+    records[13] = _with_stops(records[13], [4.0])
+    assert judge.judge(rows, records, judge.G0B)[1] == "stop-before-request failure"
+    assert judge.judge(rows, records)[1] == "hard failure"  # the first gate has no such kind
+    records[2]["measures"][0]["hand_back_latency_sec"] = 1.02
+    assert judge.judge(rows, records, judge.G0B)[1] == "stop-before-request failure"
+    records[8] = _legs(base_back=21.0)
+    assert judge.judge(rows, records, judge.G0B)[1] == "hard failure"

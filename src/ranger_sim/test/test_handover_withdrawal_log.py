@@ -206,3 +206,24 @@ def test_a_request_without_samples_has_no_measurement():
 def test_a_threshold_that_is_not_positive_is_refused():
     with pytest.raises(ValueError):
         wl.measures(WITHDRAWAL, [], motion_threshold=0.0)
+
+
+def test_the_hard_layers_stops_are_kept_with_their_times_over_the_whole_episode():
+    log = wl.WithdrawalLog()
+    log.on_safety_state("OK", 1.0)
+    log.on_safety_state("STOP: person data stale", 2.5)  # before any event
+    log.on_safety_state("STOP: scan: too close", 2.6)  # still stopped: not a second stop
+    log.on_safety_state("OK", 3.0)
+    log.on_event({"event": "request", "leg": "HAND_BACK", "attempt": 1, "t": 10.0})
+    log.on_safety_state("STOP: person data stale", 12.3456)
+    log.on_safety_state("OK", 12.5)
+
+    assert log.record(0, 0, 0)["safety_stop_times"] == [2.5, 12.346]
+
+
+def test_an_episode_without_a_stop_records_none():
+    log = wl.WithdrawalLog()
+    log.on_safety_state("OK", 1.0)
+    log.on_event({"event": "request", "leg": "HAND_BACK", "attempt": 1, "t": 10.0})
+
+    assert log.record(0, 0, 0)["safety_stop_times"] == []

@@ -255,6 +255,7 @@ class HandoverRecorder(Node):
 
     def _on_safety(self, msg: String) -> None:
         self._metrics.on_safety_state(msg.data)
+        self._log.on_safety_state(msg.data, self._now())
 
     def _on_fault(self, msg: String) -> None:
         self._metrics.on_fault(msg.data, self._now())

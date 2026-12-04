@@ -342,7 +342,7 @@ counts them in the row and writes `episodes.withdrawal.jsonl` beside the results
 (the events, the ground truth and the speed scales from the first event on, and the
 measures of each request). Each leg has its own time budget, counted from its start:
 HAND_BACK 7 s, CARRY 5 s, BASE_BACK the time of its planned route at the gate's limits
-at the lowest speed scale plus 2 s per leg of the route, at most 20 s; a leg past its
+at the lowest speed scale plus 3 s per leg of the route, at most 20 s; a leg past its
 budget is cancelled (`ABORT_WAIT`, then one more attempt). The slide's target leads the
 measured tool by `hand_back_lead` (0.02 m), and BASE_BACK ends within 0.02 m and
 0.02 rad of the pre-standoff, not within the grasp's 5 mm and 0.005 rad.

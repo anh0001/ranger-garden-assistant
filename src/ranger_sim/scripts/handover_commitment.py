@@ -76,7 +76,9 @@ ABORT_WAIT_SEC = 5.0
 HAND_BACK_BUDGET_SEC = 7.0
 CARRY_BUDGET_SEC = 5.0
 BASE_BACK_CAP_SEC = 20.0
-BASE_BACK_MARGIN_SEC = 2.0  # per leg of the route: the wheels steer twice, the gain's tail
+# Per leg of the route: the wheels steer twice (about 0.7 s each), the gain's tail. 3.0 s
+# and not 2.0 s is the user's choice of 2026-12-04, made knowing G0's episode 8.
+BASE_BACK_MARGIN_SEC = 3.0
 # BASE_BACK ends within these (m, rad), not within pick_place_demo's 5 mm and 0.005 rad:
 # those are the grasp's, and at them the leg back alternated between turning and
 # translating without moving (G0, episode 1). The next reach starts from here: the MPC

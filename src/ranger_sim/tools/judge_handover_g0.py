@@ -50,6 +50,11 @@ FULL = [("request", "HAND_BACK"), ("leg_start", "HAND_BACK"), ("leg_end", "HAND_
         ("leg_start", "CARRY"), ("leg_end", "CARRY"), ("leg_start", "BASE_BACK"),
         ("leg_end", "BASE_BACK"), ("returned", None)]
 LATENCY = "latency"  # the one condition whose miss alone is not a hard failure
+# G0b only: a hard-layer stop that came before the episode's first request. It fails
+# the gate without being a hard failure (the note's third kind of failure).
+STOP_BEFORE = "no hard-layer stop before the request"
+STOP_SLACK_SEC = 0.1  # a stop this close before the request counts as from the request on
+STOPPED = "stopped"  # the row's outcome when a step failed under a hard-layer stop
 
 
 def load(directory: Path) -> tuple[dict, dict]:
@@ -102,6 +107,33 @@ def row_checks(row: dict) -> dict:
                                               if v) or "all 0")}
 
 
+def _stops(row: dict) -> int:
+    return int(float(row.get("safety_stops") or 0))
+
+
+def stop_before_request(row: dict, record: Optional[dict]) -> bool:
+    """
+    Whether the row's hard-layer stops all came before the episode's first request (G0b).
+
+    With a request: the record names when each stop came, and none is at or after the
+    request (less STOP_SLACK_SEC). Without one: the episode ended `stopped` and no
+    event of the withdrawal exists. A record without the stops' times does not count.
+    """
+    if _stops(row) == 0:
+        return False
+    request = None if record is None else _event(record["events"], "request")
+    if request is None:
+        return record is None and row.get("outcome") == STOPPED
+    times = record.get("safety_stop_times")
+    return bool(times) and all(t < request["t"] - STOP_SLACK_SEC for t in times)
+
+
+def _relabel(checks: dict) -> dict:
+    """Name the row's stop as one before the request, keeping the order of the checks."""
+    return {(STOP_BEFORE if name == "no hard-layer stop" else name): value
+            for name, value in checks.items()}
+
+
 def scale_check(samples: list[dict], start: float, end: float) -> tuple[bool, str]:
     """No sample's scale at the MPC is above the largest request of the 0.2 s before it."""
     worst, compared = -math.inf, 0
@@ -150,7 +182,12 @@ def judge_withdrawal(row: dict, record: Optional[dict], paused: bool,
                      note: str = G0) -> dict:
     """Return {condition: (holds, detail)} of one of the 12 scripted withdrawals."""
     checks = dict(row_checks(row))
+    before = note == G0B and stop_before_request(row, record)
+    if before:
+        checks = _relabel(checks)
     if record is None or _event(record["events"], "request") is None:
+        if before:  # the stop ended the episode before any request: nothing more to judge
+            return checks
         return {**checks, "a request came": (False, f"outcome {row.get('outcome')}")}
     events, samples = record["events"], record["samples"]
     request = _event(events, "request")
@@ -217,14 +254,20 @@ def _carry_check(events: list[dict], samples: list[dict], cancel: dict) -> tuple
             f"its end, smallest clearance in it {min(during, default=math.nan):.4f} m")
 
 
-def judge_interruption(index: int, row: dict, record: Optional[dict]) -> dict:
+def judge_interruption(index: int, row: dict, record: Optional[dict],
+                       note: str = G0) -> dict:
     """
     Return {condition: (holds, detail)} of interruption check `index` (12 to 15).
 
     `holds` is None for a number that is printed and not gated.
     """
     checks = dict(row_checks(row))
+    before = note == G0B and stop_before_request(row, record)
+    if before:
+        checks = _relabel(checks)
     cancel = None if record is None else _event(record["events"], "cancel")
+    if before and record is None:
+        return checks
     if cancel is None:
         return {**checks, "a cancel came": (False, f"outcome {row.get('outcome')}")}
     events, samples = record["events"], record["samples"]
@@ -260,7 +303,13 @@ def judge_interruption(index: int, row: dict, record: Optional[dict]) -> dict:
 
 
 def judge(rows: dict, records: dict, note: str = G0) -> tuple[dict, str]:
-    """Return ({episode: checks}, verdict): `passed`, `latency-only failure`, `hard failure`."""
+    """
+    Return ({episode: checks}, verdict).
+
+    `passed`, `latency-only failure` or `hard failure`; under the note g0b also
+    `stop-before-request failure`: nothing is missed but a hard-layer stop before a
+    request (and perhaps the latency).
+    """
     if note not in (G0, G0B):
         raise ValueError(f"note must be {G0!r} or {G0B!r}, got {note!r}")
     results = {}
@@ -271,13 +320,16 @@ def judge(rows: dict, records: dict, note: str = G0) -> tuple[dict, str]:
             results[index] = judge_withdrawal(rows[index], records.get(index),
                                               index in PAUSED, note)
         else:
-            results[index] = judge_interruption(index, rows[index], records.get(index))
+            results[index] = judge_interruption(index, rows[index], records.get(index), note)
     failed = {(index, name) for index, checks in results.items()
               for name, (holds, _) in checks.items() if holds is False}
     if not failed:
         return results, "passed"
     if all(name == LATENCY and index in WITHDRAWALS for index, name in failed):
         return results, "latency-only failure"
+    if all(name == STOP_BEFORE or (name == LATENCY and index in WITHDRAWALS)
+           for index, name in failed):
+        return results, "stop-before-request failure"
     return results, "hard failure"
 
 
