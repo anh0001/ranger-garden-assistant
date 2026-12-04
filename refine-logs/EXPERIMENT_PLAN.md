@@ -694,6 +694,61 @@ episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
       (before any delivery); the transfer's episodes will meet the same.
     - Next by the plan: R010a (the calibration, with D1's episode in the place of
       episode 4 in the fit), then the transfer. Not started.
+34. **R010a / R011: the kinematic withdrawal was fitted and its check FAILED on one
+    criterion of 16; a repetition of the 12 cells was run as spread data** (2026-12-04,
+    the user's "ok do the recommended plan").
+    - Pre-stated in `R010A_PRESTATED.md` (checksum `R010A_PRESTATED.sha256`, commit
+      `0211f9b`, before any fit, counterpart or repetition episode): the form (two
+      latency classes, a slide as long as the reach had advanced, a settling time, a
+      carry time; BASE_BACK as built), the estimator, the records, the kinematic
+      counterpart, what follows, and the admission that the 4 check episodes' numbers
+      had been read when G0b and D1 were reported. **The check was not blind.**
+    - Built (`a1e9e9a`): `WithdrawalTiming` in the note's form, the poll script in the
+      kinematic episode (the parser moved from the Gazebo driver into the pure module;
+      the driver takes it from there), each withdrawal's legs and smallest clearance
+      recorded, `tools/fit_handover_withdrawal.py` (`fit`, `check`). Before any
+      residual existed, one alignment of the code with the note: the kinematic
+      clearance is taken to the true person, as Gazebo's recorder samples it. 1294
+      handover tests pass.
+    - Fit on episodes 1, 2, 3, 6, 8, 9, 11 of G0b and **D1's** episode 4
+      (`config/handover_withdrawal_fit.json`, commit `a7c1b14`, before the check):
+      latency 0.675 s moving and 0.408 s still; settling 0.207 s; advance 0.116 m/s
+      (the early episodes advanced 0.142, 0.099 and 0.107 m, all below 0.15 m); carry
+      2.517 s. The fit's own residuals (they decide nothing): 3 of its 8 episodes miss
+      one tolerance each (episode 3 duration -1.88 s against 1.58 s: its HAND_BACK took
+      4.26 s in Gazebo, 3.45 s in the model; episode 4 clearance +0.038 m; episode 8
+      clearance -0.032 m). Nothing was changed after they were seen.
+    - **Check, run once** (`~/.ros/handover_results/stage4_r010a/check.txt`):
+      **FAILED.** 15 of 16 criteria hold. Completion 4 of 4; latency differences
+      -0.077, +0.020, -0.088, +0.015 s (tolerance 0.25); duration +0.76, +1.35, +0.49,
+      +0.84 s (inside each tolerance); clearance +0.005, **-0.037**, +0.001, +0.007 m
+      (tolerance 0.03): episode 5 (condition 8, late) reads 0.547 m in Gazebo and
+      0.510 m in the model, where the model's BASE_BACK also took 4.35 s against 2.70 s.
+      The kinematic episode goes on after `returned`; what was compared is its first
+      withdrawal. The 20 % of the duration tolerance is of Gazebo's duration.
+    - **What follows, by the notes:** the kinematic claims about the withdrawal stop
+      until the model is corrected. A corrected model cannot be checked on these 4
+      episodes again nor on the repetition; it needs Gazebo episodes under a new
+      pre-stated note. Whether to do that is the user's decision. Nothing was refitted.
+    - **The repetition** (`~/.ros/handover_results/stage4_spread_r1`, repetition 1,
+      seed 100000; not a gate, in neither fit nor check, no verdict): all 12 cells ended
+      `withdrawn` at the first attempt (one bringup retry, cell 5); the driver, contract
+      and recorder were unchanged from `047898b` at its start and its end. Against the
+      first run of each cell (G0b's; cell 4: D1's) the largest differences are: latency
+      0.18 s (cell 3), HAND_BACK 0.73 s (cell 3), CARRY 0.17 s, BASE_BACK 0.74 s,
+      request to `returned` 1.46 s (cell 3), smallest clearance 0.017 m. Latency in the
+      repetition: 0.34 to 0.66 s. The judge's lines for G0b's conditions hold in every
+      cell (`judge_description.txt`, a description only; `spread.txt` has the table).
+      Two runs of a cell differ by up to 0.017 m in the smallest clearance; episode 5's
+      miss is 0.037 m. By its rule the repetition rescues nothing and changes no
+      tolerance. The unit tests ran on the same machine from about 20:32 to 20:37,
+      during cells 1 and 2 and the start of cell 3.
+    - Review of the session's code (commits `7ec9793` to `d71a00d`): nothing critical
+      or high. Open, not fixed: the judge's `dc_G0b_max` under `--only` scans every
+      record of the directory (D1's printed value is unaffected: its directory holds
+      episode 4's record alone); `safety_stop_times` covers the recorder's whole life
+      while the row's `safety_stops` counts the metrics window (the judge can only be
+      stricter by it).
 
 ## Final Checklist
 
