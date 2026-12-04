@@ -142,9 +142,10 @@ BAG_TOPICS = ("/odom", "/cmd_vel", "/cmd_vel_manip", "/cmd_vel_gated",
 FASTDDS = shutil.which("fastdds") or "fastdds"
 
 
-# Stage 4 (handover_baseline.launch.py's choices): the monitor and its route into the MPC.
+# Stage 4 (handover_baseline.launch.py's choice): the monitor. The withdrawal's first
+# target is retargeted while the MPC tracks; G0 of 2026-12-03 also ran a route that paused
+# first, and it was dropped (the tool went on towards the person during the pause).
 MECHANISM_OFF, MECHANISMS = "off", ("off", "P-M")
-MPC_INTEGRATIONS = ("retarget_while_tracking", "pause_retarget_resume")
 
 
 def episode_seed(batch_seed: int, index: int, repetition: int = 0) -> int:
@@ -252,6 +253,11 @@ def late_fault_episodes(seed: int, repetition: int = 0) -> list[dict]:
 # Conditions of the baseline table: the two with a turn and two static ones. Condition 12
 # was spent on the dry episode and is not one of them.
 G0_CONDITIONS = (32, 33, 20, 24)
+# The second gate (refine-logs/G0B_PRESTATED.md). Condition 33 ends `no_standoff` under
+# rule 2 in every stage and never reaches an offer; 32 and 20 are kept (20 late retreated
+# by a via-point in G0), 8 and 29 have not been played under the monitor. All four ended
+# `handover` in 3 of 3 of Stage 0.5's Gazebo runs under rule 2.
+G0B_CONDITIONS = (32, 8, 20, 29)
 G0_INTERRUPTION_CONDITION = 0
 G0_EARLY_SEC, G0_MIDDLE_SEC = 1.0, 3.0  # after the delivery answer
 G0_LATE_SEC = 0.3  # after the reach ended (the wait for the take began)
@@ -294,13 +300,15 @@ def g0_interruption_script(leg: str, start: float, end: float) -> list[dict]:
             _override("recoverable", False, leg, start, end)]
 
 
-def g0_episodes(seed: int, repetition: int = 0) -> list[dict]:
+def g0_episodes(seed: int, repetition: int = 0,
+                gate_conditions: tuple = G0_CONDITIONS) -> list[dict]:
     """
-    Return G0's 16 episodes: 12 scripted withdrawals, then the 4 interruption checks.
+    Return a gate's 16 episodes: 12 scripted withdrawals, then the 4 interruption checks.
 
-    Episode 3 * i + j is condition G0_CONDITIONS[i] with the request early, in the middle
-    and late (j = 0, 1, 2); episodes 12 to 15 are G0_INTERRUPTIONS on
-    G0_INTERRUPTION_CONDITION. Each keeps its condition's person and seed.
+    Episode 3 * i + j is condition gate_conditions[i] with the request early, in the
+    middle and late (j = 0, 1, 2); episodes 12 to 15 are G0_INTERRUPTIONS on
+    G0_INTERRUPTION_CONDITION. Each keeps its condition's person and seed. The middle
+    request of gate_conditions[0] and [2] starts from a governor pause.
     """
     conditions = {e["episode_id"]: e for e in baseline_episodes(seed, repetition)}
     episodes = []
@@ -311,7 +319,7 @@ def g0_episodes(seed: int, repetition: int = 0) -> list[dict]:
                          "label": f"c{condition} ({source['label']}) {label}",
                          "poll_script": json.dumps(script)})
 
-    for condition in G0_CONDITIONS:
+    for condition in gate_conditions:
         for phase in ("early", "middle", "late"):
             paused = phase == "middle" and condition in G0_PAUSED_CONDITIONS
             add(condition, f"{phase}{' from a pause' if paused else ''}",
@@ -321,9 +329,14 @@ def g0_episodes(seed: int, repetition: int = 0) -> list[dict]:
     return episodes
 
 
+def g0b_episodes(seed: int, repetition: int = 0) -> list[dict]:
+    """Return the second gate's 16 episodes: g0_episodes on G0B_CONDITIONS."""
+    return g0_episodes(seed, repetition, G0B_CONDITIONS)
+
+
 SETS = {"baseline": baseline_episodes, "faults": fault_episodes,
-        "faults_late": late_fault_episodes, "g0": g0_episodes}
-SCRIPTED_SETS = ("g0",)  # their episodes carry their own poll script; they need the monitor
+        "faults_late": late_fault_episodes, "g0": g0_episodes, "g0b": g0b_episodes}
+SCRIPTED_SETS = ("g0", "g0b")  # their episodes carry their own poll script; they need the monitor
 # Stage 2: the occupied cue per episode; "agree": busy hands exactly when no hand extends.
 OCCUPIED_CHOICES = ("false", "true", "agree")
 # A learned policy keeps rule version 2's routes and speed scale (POLICY_RULE_VERSION).
@@ -358,18 +371,16 @@ def select_episodes(set_name: str, seed: int, repetitions: list[int], rule_versi
             if only is None or episode["episode_id"] in only]
 
 
-def contract_settings(mechanism: str, m_park: float, mpc_integration: str,
-                      poll_script: str) -> dict:
+def contract_settings(mechanism: str, m_park: float, poll_script: str) -> dict:
     """
     Return the Stage 4 settings of an episode; ValueError for a setting without the monitor.
 
     With the mechanism off the episode carries the mechanism only: the launch then
-    runs handover_baseline.py, which knows none of the other three.
+    runs handover_baseline.py, which knows none of the other two.
     """
     if mechanism == MECHANISM_OFF:
-        if m_park or poll_script or mpc_integration != MPC_INTEGRATIONS[0]:
-            raise ValueError("--m-park, --mpc-integration and --poll-script need "
-                             "--mechanism P-M")
+        if m_park or poll_script:
+            raise ValueError("--m-park and --poll-script need --mechanism P-M")
         return {"mechanism": MECHANISM_OFF}
     if m_park < 0.0:
         raise ValueError(f"--m-park must not be negative, got {m_park}")
@@ -378,8 +389,7 @@ def contract_settings(mechanism: str, m_park: float, mpc_integration: str,
             json.loads(poll_script)
         except json.JSONDecodeError as error:
             raise ValueError(f"--poll-script is not JSON: {error}") from error
-    return {"mechanism": mechanism, "m_park": float(m_park),
-            "mpc_integration": mpc_integration, "poll_script": poll_script}
+    return {"mechanism": mechanism, "m_park": float(m_park), "poll_script": poll_script}
 
 
 def policy_label(weights: str) -> str:
@@ -436,8 +446,7 @@ def launch_arguments(episode: dict, results_file: Path, use_nav: bool) -> list[s
     # Stage 4: only a monitored episode names its settings (off is the launch's default).
     contract = []
     if episode.get("mechanism", MECHANISM_OFF) != MECHANISM_OFF:
-        contract = [f"mechanism:={episode['mechanism']}", f"m_park:={episode['m_park']:g}",
-                    f"mpc_integration:={episode['mpc_integration']}"]
+        contract = [f"mechanism:={episode['mechanism']}", f"m_park:={episode['m_park']:g}"]
         if episode.get("poll_script"):
             contract.append(f"poll_script:={episode['poll_script']}")
     return ["execute:=true", f"use_nav:={_literal(use_nav)}",
@@ -863,9 +872,6 @@ def _parser() -> argparse.ArgumentParser:
                         help="Stage 4: P-M runs the baseline under the monitor")
     parser.add_argument("--m-park", type=float, default=0.0,
                         help="Stage 4: the contract's park margin (m)")
-    parser.add_argument("--mpc-integration", choices=MPC_INTEGRATIONS,
-                        default=MPC_INTEGRATIONS[0],
-                        help="Stage 4: how a withdrawal's first target reaches the MPC")
     parser.add_argument("--poll-script", default="",
                         help="Stage 4: JSON overrides of the monitor's poll (scripted "
                              "withdrawals; see handover_withdrawal.py)")
@@ -892,8 +898,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         except ValueError as error:  # before any episode
             raise SystemExit(str(error)) from error
     try:
-        contract = contract_settings(args.mechanism, args.m_park, args.mpc_integration,
-                                     args.poll_script)
+        contract = contract_settings(args.mechanism, args.m_park, args.poll_script)
     except ValueError as error:  # before any episode
         raise SystemExit(str(error)) from error
     if args.set in SCRIPTED_SETS and (contract["mechanism"] == MECHANISM_OFF

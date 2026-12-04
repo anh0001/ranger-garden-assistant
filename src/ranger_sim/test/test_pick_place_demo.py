@@ -860,3 +860,25 @@ def test_a_stale_tcp_transform_warns(make_node, monkeypatch):
 
     assert node._tcp_in_odom() == (0.9, 0.0, 0.0)
     assert len(warnings) == 1 and "old" in warnings[0]
+
+
+LOOSE = (0.02, 0.02)  # a leg's own tolerances (the withdrawal's leg back)
+
+
+def test_a_legs_own_tolerances_decide_arrival_and_the_turns():
+    near = (1.0, 0.012, 0.012)  # 12 mm and 0.012 rad from START's target
+
+    assert not demo.at_pose(near, (1.0, 0.0, 0.0))
+    assert demo.at_pose(near, (1.0, 0.0, 0.0), LOOSE)
+    # Translating: a turn back only beyond three times the leg's own yaw tolerance.
+    assert demo.base_turning((1.0, 0.0, 0.05), START, turning=False)
+    assert not demo.base_turning((1.0, 0.0, 0.05), START, False, LOOSE)
+    assert demo.base_turning((1.0, 0.0, 0.07), START, False, LOOSE)
+    # Turning: until the yaw is inside the leg's own tolerance.
+    assert not demo.base_turning((1.0, 0.0, 0.015), START, True, LOOSE)
+    assert demo.base_turning((1.0, 0.0, 0.015), START, True)
+
+
+def test_the_default_tolerances_are_the_grasps():
+    assert demo.BASE_TOLERANCES == (demo.BASE_TOLERANCE_M, demo.BASE_YAW_TOLERANCE_RAD)
+    assert demo.PickPlaceDemo.base_tolerances == demo.BASE_TOLERANCES

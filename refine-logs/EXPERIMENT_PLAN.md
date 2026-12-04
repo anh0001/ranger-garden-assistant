@@ -557,6 +557,54 @@ episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
       method as proposed stops here; the next step is the user's decision. The fit and
       check of R010a are not run on these data without that decision.
 
+31. **After G0's failure: the user's decision, the changes, a second gate (2026-12-04).**
+    The diagnosis (read-only, from G0's records) and the user's decision ("anggaran per
+    kaki", then "ok do it"): a time budget per leg with BASE_BACK's from its route, the
+    base leg and the slide's target repaired, the route `pause_retarget_resume` struck,
+    and a second gate under a new pre-stated note. G0 stays failed; its note, checksum,
+    results and verdicts are untouched, and `judge_handover_g0.py` (default `--note g0`)
+    still prints both `judgement.txt` files byte for byte.
+    - **What G0's records showed, per defect.** (a) Episode 1, BASE_BACK: the tool moved
+      2 mm back and forth with a period of 0.8 s, the base under 0.002 m/s, for 7.7 s:
+      the pose controller of `pick_place_demo.py` alternated between turning and
+      translating at the grasp's tolerances (5 mm, 0.005 rad). (b) Episode 8, both
+      routes: the leg back had a via-point, 0.55 m at the gate's 0.078 m/s is 7.1 s
+      before any turn, after 7.9 s of HAND_BACK and CARRY: 15 s for the whole could not
+      hold. (c) Late requests: at REACHED the first targets of the slide lie inside the
+      MPC's 0.015 m tolerance (0.03 m/s: 0.5 s), so the MPC answers REACHED and does not
+      move; 0.83 s at the least, 1.02 s in episode 2. (d) `pause_retarget_resume` adds
+      its own 0.2 s pause to the latency and cannot meet its own 0.2 s restore check.
+    - **One recording, condition 12 (not gate data; `stage4_dry3/base_back_bag`, the
+      code of d5adc1b).** The hunting of (a) did not come back (BASE_BACK 3.4 s). The
+      bag shows the wheels taking about 0.7 s to re-steer at each switch between turning
+      and translating (commanded -0.35 rad/s, -0.216 after the gate, about -0.013 rad/s
+      measured for 0.6 s) and a creep at the 0.02 m/s floor at the leg's end. So (a) is
+      **not confirmed by a second observation**; the mechanism is consistent with it,
+      and the change below removes the alternation whether or not it was the cause.
+    - **Changes (code, unit-tested; none of them a threshold of the gate).**
+      `handover_commitment.py`: a budget per leg from the leg's start in place of
+      `WITHDRAWAL_TIMEOUT_SEC` 15 s: HAND_BACK 7.0 s (0.15 m at 0.03 m/s, and 2 s),
+      CARRY 5.0 s, BASE_BACK `base_back_budget()`: per leg of the planned route the turn
+      at 0.15 rad/s, the length at 0.078 m/s (the gate's limits at the governor's lowest
+      scale, 0.3) and 2.0 s, at most 20.0 s, fixed once when the leg starts.
+      `handover_withdrawal.py`: BASE_BACK plans its route once and ends within 0.02 m
+      and 0.02 rad (`RETREAT_TOLERANCES`; the grasp's tolerances are restored after it,
+      and no leg of the plain baseline changed); the slide's target leads the measured
+      tool by 0.02 m (`hand_back_lead`), outside the MPC's tolerance; the route
+      `pause_retarget_resume` and its argument `mpc_integration` are removed.
+      `handover_contract_episode.py` [kin]: the same budgets and tolerances.
+      The numbers 7.0, 5.0, 2.0 and 20.0 were chosen knowing G0's leg durations
+      (HAND_BACK 4.9 to 5.2 s, CARRY 2.0 to 3.1 s); the speeds are the code's constants.
+    - **Kinematic runs under the old 15 s.** None with a mechanism on is finished: R004
+      ran with the contract off, where no withdrawal exists. Nothing is to be recomputed.
+    - **Dry check after the changes, and its rule (written before it runs).** Two
+      episodes on condition 12 (spent; not a condition of either gate): the request
+      3.0 s after the delivery answer, and 0.3 s after the reach ended. Item 29's rule
+      holds: only a bug may be fixed after them; the budgets, tolerances and lead above,
+      and the second gate's criteria, conditions and scripts, are not changed because of
+      their numbers; a miss that is a design choice goes to the user; they are not gate
+      data and are reported whatever they are. Data: `~/.ros/handover_results/stage4_dry4`.
+
 ## Final Checklist
 
 - [x] Main paper tables are covered (Tables 1 to 5)

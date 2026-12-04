@@ -395,12 +395,20 @@ class HandoverBaseline(reach.WbmpcReachDemo):
         scripted pose controller, whose path the route checks. Without a pose
         or a person the leg is direct. NoRoute when the decisions find none.
         """
+        return self.follow(self.route(pose, label), label)
+
+    def route(self, pose: Pose2D, label: str) -> tuple[Pose2D, ...]:
+        """Return the legs to `pose` around the measured person; NoRoute when there is none."""
         start, person = self._odom_pose(), self.person()
         legs = ((pose,) if start is None or person is None
                 else self.decisions.plan_route(start, pose, person))
         if legs is None:
             self.get_logger().error(f"{label}: no free route to {pick.format_pose(pose)}")
             raise NoRoute(label)
+        return tuple(legs)
+
+    def follow(self, legs: tuple[Pose2D, ...], label: str) -> bool:
+        """Drive the legs of route() in order; False when one does not arrive."""
         for via in legs[:-1]:
             self.get_logger().info(f"{label}: via {pick.format_pose(via)}")
             if not self._leg(via, f"{label} (via)"):

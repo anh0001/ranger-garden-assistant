@@ -334,3 +334,83 @@ def test_the_command_prints_the_verdict_and_exits_nonzero_unless_passed(tmp_path
     assert judge.main([str(tmp_path)]) == 1
     out = capsys.readouterr().out
     assert "G0: latency-only failure" in out and "FAIL latency" in out
+
+
+# ---- the second gate: a budget per leg (refine-logs/G0B_PRESTATED.md) -----------------------
+
+
+def _legs(hand_back=5.0, carry=2.5, base_back=8.0, ended=True):
+    """A withdrawal whose legs take the given seconds; `ended` False: BASE_BACK never ends."""
+    t1 = 10.0 + hand_back
+    t2 = t1 + carry
+    t3 = t2 + base_back
+    events = [_event("request", 10.0, "HAND_BACK"), _event("leg_start", 10.0, "HAND_BACK"),
+              _event("leg_end", t1, "HAND_BACK"), _event("leg_start", t1, "CARRY"),
+              _event("leg_end", t2, "CARRY"), _event("leg_start", t2, "BASE_BACK")]
+    if ended:
+        events += [_event("leg_end", t3, "BASE_BACK"), _event("returned", t3)]
+    return _record(events, _ticks(9.0, t3))
+
+
+def test_the_second_gate_passes_a_withdrawal_longer_than_15_s_inside_its_leg_budgets():
+    record = _legs(hand_back=5.2, carry=3.1, base_back=11.0)  # 19.3 s, as G0's episode 8
+
+    assert _failed(judge.judge_withdrawal(ROW, record, False)) == ["returned within 15 s"]
+    assert _failed(judge.judge_withdrawal(ROW, record, False, judge.G0B)) == []
+
+
+@pytest.mark.parametrize("legs, name", [
+    ({"hand_back": 7.05}, "HAND_BACK within 7 s"),
+    ({"carry": 5.05}, "CARRY within 5 s"),
+    ({"base_back": 20.05}, "BASE_BACK within 20 s"),
+])
+def test_the_second_gate_names_the_leg_past_its_budget(legs, name):
+    assert _failed(judge.judge_withdrawal(ROW, _legs(**legs), False, judge.G0B)) == [name]
+
+
+def test_the_second_gate_keeps_a_leg_at_its_budget():
+    record = _legs(hand_back=7.0, carry=5.0, base_back=20.0)
+
+    assert _failed(judge.judge_withdrawal(ROW, record, False, judge.G0B)) == []
+
+
+def test_the_second_gate_fails_a_leg_that_did_not_end():
+    failed = _failed(judge.judge_withdrawal(ROW, _legs(ended=False), False, judge.G0B))
+
+    assert failed == ["BASE_BACK within 20 s", "one request, the legs in order", "returned"]
+
+
+def test_the_second_gate_keeps_the_other_conditions():
+    late = _legs()
+    late["measures"][0]["hand_back_latency_sec"] = 1.05
+    close = _legs()
+    for sample in close["samples"]:
+        sample["clearance_m"] = 0.16
+
+    assert _failed(judge.judge_withdrawal(ROW, late, False, judge.G0B)) == ["latency"]
+    assert _failed(judge.judge_withdrawal(ROW, close, False, judge.G0B)) == [
+        "clearance at least 0.17 m"]
+
+
+def test_the_second_gates_verdicts_are_the_first_gates():
+    rows, records = _all_passing()
+    assert judge.judge(rows, records, judge.G0B)[1] == "passed"
+    records[2]["measures"][0]["hand_back_latency_sec"] = 1.02
+    assert judge.judge(rows, records, judge.G0B)[1] == "latency-only failure"
+    records[8] = _legs(base_back=21.0)
+    assert judge.judge(rows, records, judge.G0B)[1] == "hard failure"
+    with pytest.raises(ValueError):
+        judge.judge(rows, records, "g1")
+
+
+def test_the_command_judges_by_the_note_it_is_given(tmp_path, capsys):
+    rows, records = _all_passing()
+    records[8] = _legs(hand_back=5.2, carry=3.1, base_back=11.0)
+    for index, record in records.items():
+        record["episode_id"] = index
+    _write(tmp_path, [{"episode_id": i, **row} for i, row in rows.items()], records.values())
+
+    assert judge.main([str(tmp_path)]) == 1
+    assert capsys.readouterr().out.rstrip().endswith("G0: hard failure")
+    assert judge.main(["--note", "g0b", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.rstrip().endswith("G0b: passed")

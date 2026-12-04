@@ -99,9 +99,6 @@ CHOICE_ARGUMENTS = (
      "handover_safety's check of /scan against the measured person"),
     ("mechanism", "off", ["off", "P-M"],
      "Stage 4: off runs handover_baseline.py, P-M runs handover_withdrawal.py (the monitor)"),
-    ("mpc_integration", "retarget_while_tracking",
-     ["retarget_while_tracking", "pause_retarget_resume"],
-     "Stage 4: how a withdrawal's first target reaches the MPC"),
 )
 
 
@@ -232,7 +229,6 @@ def withdrawal_node(scene, use_sim_time) -> Node:
             **_baseline_parameters(scene, use_sim_time),
             "mechanism": _typed("mechanism", str),
             "m_park": _float("m_park"),
-            "mpc_integration": _typed("mpc_integration", str),
             "poll_script": _typed("poll_script", str),
         }])
 

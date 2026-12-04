@@ -330,7 +330,6 @@ reason, prefix failures by `failed_step`, retries that then delivered.
 | `policy_weights` | empty | Stage 1: a `policy.npz` replaces the rules by the learned `PolicyDecisions` (a missing or bad file fails at start) |
 | `mechanism` | `off` | Stage 4: `P-M` runs `handover_withdrawal.py` in the baseline's place and under its node name (the monitor and the withdrawal); `off` runs `handover_baseline.py` as before |
 | `m_park` | 0.0 | Stage 4: the contract's park margin (m); read with `mechanism:=P-M`, copied into the row |
-| `mpc_integration` | `retarget_while_tracking` | Stage 4: `pause_retarget_resume` requests scale 0 for 0.2 s before the withdrawal's first target |
 | `poll_script` | empty | Stage 4: JSON list of overrides of the monitor's poll, `{"field", "value", "clock", "from", "to"}` (fields `valid`, `recoverable`, `pre_free`, `pause`; clocks `delivery`, `reached`, `request`, `HAND_BACK`, `CARRY`, `BASE_BACK`; seconds on that clock, `to` may be null). Scripts a withdrawal for the gate G0 |
 
 With `mechanism:=P-M` the baseline polls the commitment contract
@@ -341,9 +340,18 @@ pre-standoff (BASE_BACK), and the episode ends with the outcome `withdrawn` (or
 `commit_aborted`). The events go out on `/handover_baseline/withdrawal`; the recorder
 counts them in the row and writes `episodes.withdrawal.jsonl` beside the results file
 (the events, the ground truth and the speed scales from the first event on, and the
-measures of each request). `run_handover_batch.py` takes the same four settings as
-`--mechanism`, `--m-park`, `--mpc-integration` and `--poll-script`; its set `g0` holds the
-16 scripted episodes of the gate G0 (`refine-logs/G0_PRESTATED.md`). The second
+measures of each request). Each leg has its own time budget, counted from its start:
+HAND_BACK 7 s, CARRY 5 s, BASE_BACK the time of its planned route at the gate's limits
+at the lowest speed scale plus 2 s per leg of the route, at most 20 s; a leg past its
+budget is cancelled (`ABORT_WAIT`, then one more attempt). The slide's target leads the
+measured tool by `hand_back_lead` (0.02 m), and BASE_BACK ends within 0.02 m and
+0.02 rad of the pre-standoff, not within the grasp's 5 mm and 0.005 rad.
+`run_handover_batch.py` takes the settings as `--mechanism`, `--m-park` and
+`--poll-script`; its set `g0` holds the 16 scripted episodes of the gate G0
+(`refine-logs/G0_PRESTATED.md`, run on 2026-12-03 with one 15 s limit for the whole
+withdrawal and a second MPC route, `pause_retarget_resume`, that was removed after it),
+and `g0b` those of the second gate (`refine-logs/G0B_PRESTATED.md`);
+`tools/judge_handover_g0.py [--note g0b]` judges a results directory. The second
 delivery after a withdrawal, the admission and the hand-mode protocol exist in the
 kinematic simulator only (`refine-logs/EXPERIMENT_PLAN.md`, items 25 to 28).
 

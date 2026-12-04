@@ -66,14 +66,30 @@ REACHED_TOLERANCE_SEC = 1e-9
 # Bounds of the proposal: no loop is unbounded.
 REFRESH_BUDGET = 2  # refreshed commitments per episode
 WITHDRAWAL_ATTEMPTS = 2  # per commitment
-WITHDRAWAL_TIMEOUT_SEC = 15.0
 ABORT_WAIT_SEC = 5.0
+# A budget per leg, counted from the leg's start (G0 of 2026-12-03 showed that one
+# 15 s limit for the whole withdrawal cannot hold a leg back along a route with a
+# waypoint). HAND_BACK: the retreat distance at the retreat speed (0.15 m at
+# 0.03 m/s) and 2 s. CARRY: the arm's switch and its planned motion, not interrupted.
+# BASE_BACK: base_back_budget() of the route the driver plans when the leg starts,
+# at most the cap; the cap alone when the driver gives none. No loop is unbounded.
+HAND_BACK_BUDGET_SEC = 7.0
+CARRY_BUDGET_SEC = 5.0
+BASE_BACK_CAP_SEC = 20.0
+BASE_BACK_MARGIN_SEC = 2.0  # per leg of the route: the wheels steer twice, the gain's tail
+# BASE_BACK ends within these (m, rad), not within pick_place_demo's 5 mm and 0.005 rad:
+# those are the grasp's, and at them the leg back alternated between turning and
+# translating without moving (G0, episode 1). The next reach starts from here: the MPC
+# takes the base from where it stands, and 0.02 rad moves a footprint corner 9 mm.
+RETREAT_TOLERANCES = (0.02, 0.02)
 # The continuation's states and the withdrawal's legs.
 ACTIVE, WITHDRAWING, ABORT_WAIT = "ACTIVE", "WITHDRAWING", "ABORT_WAIT"
 RELEASED, RETURNED, ABORTED = "RELEASED", "RETURNED", "ABORTED"
 TERMINAL = frozenset({RELEASED, RETURNED, ABORTED})
 HAND_BACK, CARRY, BASE_BACK = "HAND_BACK", "CARRY", "BASE_BACK"
 LEGS = (HAND_BACK, CARRY, BASE_BACK)
+LEG_BUDGETS_SEC = {HAND_BACK: HAND_BACK_BUDGET_SEC, CARRY: CARRY_BUDGET_SEC,
+                   BASE_BACK: BASE_BACK_CAP_SEC}
 # Actions for the driver. PAUSE: request scale 0 once. CANCEL: cancel_withdrawal.
 PAUSE, CANCEL = "pause", "cancel"
 _START = "start:"
@@ -234,6 +250,8 @@ class Poll:
     leg_complete: bool  # the active leg is complete (measured after it began)
     arm_at_carry: bool  # the arm is at the carry pose
     arm_on_trajectory: bool  # the arm is on the trajectory controller, not at carry
+    # BASE_BACK's budget as the driver fixed it when the leg started; None: the cap.
+    base_back_budget: Optional[float] = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -244,6 +262,7 @@ class MonitorState:
     leg: Optional[str] = None  # the active leg while WITHDRAWING
     attempts: int = 0  # withdrawals requested for this commitment
     t_w: float = 0.0  # when the current withdrawal was requested
+    t_leg: float = 0.0  # when the active leg started
     t_abort: float = 0.0  # when ABORT_WAIT was entered
 
 
@@ -261,7 +280,8 @@ def _leg_from_measurement(poll: Poll) -> str:
 def _withdraw(state: MonitorState, poll: Poll) -> tuple[MonitorState, tuple]:
     leg = _leg_from_measurement(poll)
     requested = dataclasses.replace(state, state=WITHDRAWING, leg=leg,
-                                    attempts=state.attempts + 1, t_w=poll.now)
+                                    attempts=state.attempts + 1, t_w=poll.now,
+                                    t_leg=poll.now)
     return requested, (start(leg),)
 
 
@@ -270,10 +290,35 @@ def _abort_wait(state: MonitorState, poll: Poll, *actions: str) -> tuple[Monitor
     return waiting, tuple(actions)
 
 
+def base_back_budget(start: Pose2D, legs: tuple, speed: float, yaw_rate: float) -> float:
+    """
+    Return BASE_BACK's budget for the route `start` -> `legs` (poses, the last the goal).
+
+    Each leg turns in place to its yaw at `yaw_rate`, translates at `speed`
+    (the gate's limits at the lowest speed scale that moves), and has
+    BASE_BACK_MARGIN_SEC; the sum is at most BASE_BACK_CAP_SEC.
+    """
+    if speed <= 0.0 or yaw_rate <= 0.0:
+        raise ValueError(f"speed and yaw_rate must be positive, got {speed}, {yaw_rate}")
+    total, here = 0.0, start
+    for leg in legs:
+        total += (abs(core.wrap_angle(leg[2] - here[2])) / yaw_rate
+                  + math.dist(here[:2], leg[:2]) / speed + BASE_BACK_MARGIN_SEC)
+        here = leg
+    return min(BASE_BACK_CAP_SEC, total)
+
+
+def leg_budget(leg: str, poll: Poll) -> float:
+    """Return the active leg's budget in seconds."""
+    if leg == BASE_BACK and poll.base_back_budget is not None:
+        return min(BASE_BACK_CAP_SEC, poll.base_back_budget)
+    return LEG_BUDGETS_SEC[leg]
+
+
 def _step_withdrawing(state: MonitorState, poll: Poll) -> tuple[MonitorState, tuple]:
     if state.leg == CARRY and not poll.leg_complete:
         return state, ()  # not interrupted: judged when the motion ends
-    if poll.now - state.t_w >= WITHDRAWAL_TIMEOUT_SEC - REACHED_TOLERANCE_SEC:
+    if poll.now - state.t_leg >= leg_budget(state.leg, poll) - REACHED_TOLERANCE_SEC:
         if state.attempts >= WITHDRAWAL_ATTEMPTS:
             return dataclasses.replace(state, state=ABORTED, leg=None), (CANCEL,)
         return _abort_wait(state, poll, CANCEL)
@@ -284,7 +329,7 @@ def _step_withdrawing(state: MonitorState, poll: Poll) -> tuple[MonitorState, tu
     if state.leg == BASE_BACK:
         return dataclasses.replace(state, state=RETURNED, leg=None), ()
     following = LEGS[LEGS.index(state.leg) + 1]
-    return dataclasses.replace(state, leg=following), (start(following),)
+    return dataclasses.replace(state, leg=following, t_leg=poll.now), (start(following),)
 
 
 def step(state: MonitorState, poll: Poll) -> tuple[MonitorState, tuple]:

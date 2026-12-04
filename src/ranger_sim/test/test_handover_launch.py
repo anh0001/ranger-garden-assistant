@@ -39,8 +39,7 @@ DEFAULTS = {
     # Stage 1 (changed by design): the occupied cue and a learned policy's weights.
     "occupied": "false", "extend_from_occupied": "false", "policy_weights": "",
     # Stage 4: off is the baseline as it was; the rest only reach handover_withdrawal.py.
-    "mechanism": "off", "m_park": "0.0", "mpc_integration": "retarget_while_tracking",
-    "poll_script": "",
+    "mechanism": "off", "m_park": "0.0", "poll_script": "",
 }
 
 
@@ -232,9 +231,7 @@ def test_the_stage_0_5_arguments_reach_their_nodes_typed():
 
 @pytest.mark.parametrize("name, choices", [("rule_version", ["1", "2", "3", "4"]),
                                            ("scan_check", ["off", "observe", "enforce"]),
-                                           ("mechanism", ["off", "P-M"]),
-                                           ("mpc_integration", ["retarget_while_tracking",
-                                                                "pause_retarget_resume"])])
+                                           ("mechanism", ["off", "P-M"])])
 def test_the_choice_arguments(name, choices):
     argument = next(e for e in _entities()
                     if isinstance(e, DeclareLaunchArgument) and e.name == name)
@@ -280,7 +277,7 @@ def test_the_stage_4_arguments_reach_the_monitored_baseline_and_the_recorder_typ
     entities = _entities()
     script = '[{"field": "valid", "value": false, "clock": "delivery", "from": 1, "to": null}]'
     context = _context(**{**_defaults(entities), "mechanism": "P-M", "m_park": "0",
-                          "mpc_integration": "pause_retarget_resume", "poll_script": script,
+                          "poll_script": script,
                           "rule_version": "2", "execute": "true"})
 
     monitored, files = _evaluated(_node(entities, "handover_withdrawal.py"), context)
@@ -289,8 +286,7 @@ def test_the_stage_4_arguments_reach_the_monitored_baseline_and_the_recorder_typ
 
     assert any(f.endswith("config/handover.yaml") for f in files)
     assert monitored["m_park"] == 0.0 and isinstance(monitored["m_park"], float)
-    assert (monitored["mechanism"], monitored["mpc_integration"]) == (
-        "P-M", "pause_retarget_resume")
+    assert monitored["mechanism"] == "P-M" and "mpc_integration" not in monitored
     assert monitored["poll_script"] == script
     # Everything the plain baseline gets, the monitored one gets too.
     assert {k: monitored[k] for k in plain} == plain
@@ -306,7 +302,7 @@ def test_the_monitored_baseline_declares_the_configs_keys_and_its_own(ros):
         parameter_overrides=[Parameter(key, value=value) for key, value in values.items()])
     try:
         assert sorted(key for key in values if not node.has_parameter(key)) == []
-        for key in ("mechanism", "m_park", "mpc_integration", "poll_script"):
+        for key in ("mechanism", "m_park", "poll_script", "hand_back_lead"):
             assert node.has_parameter(key)
     finally:
         node.destroy_node()

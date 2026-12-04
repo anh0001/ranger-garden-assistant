@@ -77,7 +77,8 @@ def driven(monkeypatch):
         node = wd.HandoverWithdrawal(parameter_overrides=overrides)
         nodes.append(node)
         world.node = node
-        log = SimpleNamespace(calls=[], events=[], scales=[], targets=[], phases=[])
+        log = SimpleNamespace(calls=[], events=[], scales=[], targets=[], phases=[],
+                              retreats=[])
 
         def record(kind, value=None):
             log.calls.append((kind, value))
@@ -98,6 +99,7 @@ def driven(monkeypatch):
         def drive_to_pose(pose, label, speed=None):
             record("drive", label)
             if label.startswith("withdraw"):
+                log.retreats.append((node.base_tolerances, node._base_back_budget))
                 try:
                     for _ in range(LEG_CYCLES):
                         world.spin()
@@ -273,7 +275,12 @@ def test_hand_back_slides_from_the_measured_tool_back_along_the_approach(driven)
     position, yaw = node._episode.target
     travelled = (position[0] - last[0], position[1] - last[1])
 
-    assert math.dist(first, position) < 0.01  # it starts where the tool is
+    # The first target leads the measured tool by hand_back_lead: outside the MPC's
+    # tolerance, so the MPC does not answer REACHED to a target under its tool.
+    assert math.dist(first, position) == pytest.approx(wd.HAND_BACK_LEAD_M, abs=1e-6)
+    assert wd.HAND_BACK_LEAD_M > 0.015  # position_tolerance of the handover launch
+    back = (position[0] - first[0], position[1] - first[1])
+    assert math.atan2(back[1], back[0]) == pytest.approx(yaw, abs=1e-6)
     # The leg ends on the measured tool, within the tolerance of the slide's end.
     assert math.hypot(*travelled) == pytest.approx(
         base.RETREAT_DISTANCE_M, abs=wd.HAND_BACK_TOLERANCE_M + 1e-6)
@@ -281,9 +288,11 @@ def test_hand_back_slides_from_the_measured_tool_back_along_the_approach(driven)
     assert last[2] == pytest.approx(position[2])
     start, end = (next(e["t"] for e in log.events if e["event"] == name and e["leg"] == "HAND_BACK")
                   for name in ("leg_start", "leg_end"))
-    early = wd.HAND_BACK_TOLERANCE_M / base.RETREAT_SPEED_MPS  # it ends inside the tolerance
+    # A tool that follows its target at once is there early by the lead, and the leg
+    # ends inside the tolerance of the slide's end.
+    early = (wd.HAND_BACK_LEAD_M + wd.HAND_BACK_TOLERANCE_M) / base.RETREAT_SPEED_MPS
     assert end - start == pytest.approx(
-        base.RETREAT_DISTANCE_M / base.RETREAT_SPEED_MPS, abs=early + 0.1)
+        base.RETREAT_DISTANCE_M / base.RETREAT_SPEED_MPS - early, abs=0.15)
 
 
 def test_an_early_request_slides_back_no_further_than_the_reach_advanced(driven):
@@ -366,17 +375,6 @@ def test_retargeting_while_tracking_requests_no_pause(driven):
     assert log.scales == []  # the scale timer does not run without a graph
 
 
-def test_pause_retarget_resume_requests_scale_0_before_the_first_target(driven):
-    node, log, _ = driven([_valid_false(1.0)], mpc_integration="pause_retarget_resume")
-    node.run()
-
-    (paused_at, scale), (first_target_at, _) = log.scales[0], log.targets[0]
-
-    assert scale == 0.0
-    assert first_target_at - paused_at == pytest.approx(wd.PAUSE_SETTLE_SEC, abs=SPIN_SEC + 1e-6)
-    assert node._governor_scale is None  # restored: the decision's scale is requested again
-
-
 def test_a_governor_pause_is_restored_when_the_withdrawal_starts(driven):
     pause = {"field": "pause", "value": True, "clock": "delivery", "from": 0.5, "to": None}
     node, log, world = driven([pause, _valid_false(1.5)])
@@ -445,6 +443,44 @@ def test_a_cancel_during_base_back_stops_the_base_and_resumes_at_base_back(drive
     assert len(stops) >= 2  # the cancelled leg stopped the base, and the cancel itself
 
 
+def test_base_back_drives_within_the_retreat_tolerances_and_restores_the_grasps(driven):
+    node, log, _ = driven([_valid_false(1.0)])
+
+    assert node.run()
+
+    assert [tolerances for tolerances, _ in log.retreats] == [cc.RETREAT_TOLERANCES]
+    assert node.base_tolerances == wd.pick.BASE_TOLERANCES  # the next leg is the baseline's
+
+
+def test_base_back_plans_its_route_and_fixes_its_budget_once_per_start(driven, monkeypatch):
+    node, log, world = driven([_valid_false(1.0)])
+    pre = {}
+    planned = []
+
+    plain_route = node.route
+
+    def route(pose, label):
+        if not label.startswith("withdraw"):
+            return plain_route(pose, label)
+        planned.append(label)
+        pre["start"], pre["pose"] = world.base, tuple(pose)
+        pre["via"] = (world.base[0] + 0.3, world.base[1], world.base[2])
+        return (pre["via"], pre["pose"])
+
+    monkeypatch.setattr(node, "route", route)
+
+    assert node.run()
+
+    scale = node.cfg.ramp.scale_near
+    expected = cc.base_back_budget(
+        pre["start"], (pre["via"], pre["pose"]),
+        wd.sim.GATE_SPEED_MPS * scale, wd.sim.GATE_YAW_RATE_RPS * scale)
+    assert planned == ["withdraw to the pre-standoff"]  # once, not once per via-point
+    budgets = [budget for _, budget in log.retreats]
+    assert budgets == [pytest.approx(expected)] * 2  # the same for both legs of the route
+    assert expected > 2 * cc.BASE_BACK_MARGIN_SEC + 0.3 / (wd.sim.GATE_SPEED_MPS * scale) - 1e-9
+
+
 def test_a_reach_that_cannot_be_withdrawn_pauses_and_ends_commit_aborted(driven):
     unrecoverable = {"field": "recoverable", "value": False, "clock": "delivery",
                      "from": 0.0, "to": None}
@@ -469,8 +505,8 @@ def test_a_hand_that_never_comes_back_times_out_twice_and_aborts(driven):
     assert names[-1] == ("aborted", None)
     first, second = (e["t"] for e in log.events if e["event"] == "request")
     cancels = [e["t"] for e in log.events if e["event"] == "cancel"]
-    assert cancels[0] - first == pytest.approx(cc.WITHDRAWAL_TIMEOUT_SEC, abs=0.2)
-    assert cancels[1] - second == pytest.approx(cc.WITHDRAWAL_TIMEOUT_SEC, abs=0.2)
+    assert cancels[0] - first == pytest.approx(cc.HAND_BACK_BUDGET_SEC, abs=0.2)
+    assert cancels[1] - second == pytest.approx(cc.HAND_BACK_BUDGET_SEC, abs=0.2)
     assert log.phases[-1] == "DONE: commit_aborted"
 
 
@@ -478,7 +514,7 @@ def test_a_hand_that_never_comes_back_times_out_twice_and_aborts(driven):
 
 
 @pytest.mark.parametrize("parameters", [
-    {"mechanism": "P-AM"}, {"mpc_integration": "resume"}, {"m_park": -0.01}])
+    {"mechanism": "P-AM"}, {"hand_back_lead": -0.01}, {"m_park": -0.01}])
 def test_a_bad_parameter_is_refused_at_start(driven, parameters):
     with pytest.raises(ValueError):
         driven(**parameters)

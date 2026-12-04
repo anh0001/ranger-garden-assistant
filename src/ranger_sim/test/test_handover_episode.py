@@ -142,6 +142,20 @@ def test_a_leg_turns_in_place_at_the_scaled_yaw_rate():
     assert wz == pytest.approx(sim.GATE_YAW_RATE_RPS * 0.3)
 
 
+def test_a_leg_arrives_within_its_own_tolerances():
+    timing = sim.SimTiming()
+    near = (0.012, 0.0, 0.012)
+
+    assert not sim.ScriptedLeg((0.0, 0.0, 0.0), timing).arrived(near)
+    assert sim.ScriptedLeg((0.0, 0.0, 0.0), timing, (0.02, 0.02)).arrived(near)
+    # Translating, the looser leg does not turn back for a yaw inside 3 x its tolerance.
+    _, _, wz = sim.ScriptedLeg((1.0, 0.0, 0.0), timing, (0.02, 0.02)).advance(
+        (0.0, 0.0, 0.05), 1.0, timing.tick_sec)
+    _, _, strict = sim.ScriptedLeg((1.0, 0.0, 0.0), timing).advance(
+        (0.0, 0.0, 0.05), 1.0, timing.tick_sec)
+    assert wz == 0.0 and strict != 0.0
+
+
 # ---- episodes -------------------------------------------------------------------------------
 
 

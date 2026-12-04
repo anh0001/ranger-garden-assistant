@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 """
-Judge the gate G0 from a results directory, as refine-logs/G0_PRESTATED.md states it.
+Judge the gate G0 from a results directory, as its pre-stated note states it.
 
   python3 tools/judge_handover_g0.py ~/.ros/handover_results/stage4_g0/<route>
+  python3 tools/judge_handover_g0.py --note g0b ~/.ros/handover_results/stage4_g0b
+
+`--note g0` (the default) is refine-logs/G0_PRESTATED.md, the gate that was run on
+2026-12-03: the withdrawal returns within 15 s. `--note g0b` is
+refine-logs/G0B_PRESTATED.md: each leg ends within its own budget. Nothing else
+differs between the two; the first stays as it was so that its verdicts can be
+reproduced.
 
 Reads episodes.csv and episodes.withdrawal.jsonl (the set `g0` of
 run_handover_batch.py: episodes 0 to 11 are the scripted withdrawals, 12 to 15 the
@@ -25,6 +32,11 @@ from typing import Optional
 WITHDRAWALS, INTERRUPTIONS = range(0, 12), range(12, 16)
 PAUSED = (1, 7)  # the two that start from a governor pause
 LATENCY_SEC, COMPLETE_SEC = 1.0, 15.0
+G0, G0B = "g0", "g0b"
+# G0b's condition 2: a leg's seconds from its start to its end. BASE_BACK's is the
+# cap; the contract's own budget for its route is at most that, and a leg past it is
+# cancelled, which the order of the events shows.
+LEG_BUDGETS_SEC = {"HAND_BACK": 7.0, "CARRY": 5.0, "BASE_BACK": 20.0}
 CLEARANCE_MIN_M, CLEARANCE_LOSS_M = 0.17, 0.05  # d_stop + 0.02; under the request's
 SCALE_EXCESS, SCALE_WINDOW_SEC = 0.001, 0.2
 RESTORE_SEC = 0.2  # a paused episode: the requested scale is back above 0
@@ -121,7 +133,21 @@ def clearance_checks(samples: list[dict], start: float, end: float) -> dict:
     }
 
 
-def judge_withdrawal(row: dict, record: Optional[dict], paused: bool) -> dict:
+def leg_checks(events: list[dict]) -> dict:
+    """G0b's condition 2: each leg of the first request ended within its budget."""
+    checks = {}
+    for leg, budget in LEG_BUDGETS_SEC.items():
+        start = _event(events, "leg_start", leg=leg)
+        end = None if start is None else _event(events, "leg_end", after=start["t"], leg=leg)
+        took = None if end is None else end["t"] - start["t"]
+        checks[f"{leg} within {budget:g} s"] = (
+            took is not None and took <= budget,
+            "did not end" if took is None else f"{took:.2f} s")
+    return checks
+
+
+def judge_withdrawal(row: dict, record: Optional[dict], paused: bool,
+                     note: str = G0) -> dict:
     """Return {condition: (holds, detail)} of one of the 12 scripted withdrawals."""
     checks = dict(row_checks(row))
     if record is None or _event(record["events"], "request") is None:
@@ -138,8 +164,12 @@ def judge_withdrawal(row: dict, record: Optional[dict], paused: bool) -> dict:
     took = None if returned is None else returned["t"] - request["t"]
     checks["one request, the legs in order"] = (_names(events) == FULL,
                                                 " ".join(e["event"] for e in events))
-    checks["returned within 15 s"] = (took is not None and took <= COMPLETE_SEC,
-                                      "not returned" if took is None else f"{took:.2f} s")
+    spent = "not returned" if took is None else f"{took:.2f} s"
+    if note == G0:
+        checks["returned within 15 s"] = (took is not None and took <= COMPLETE_SEC, spent)
+    else:
+        checks["returned"] = (returned is not None, spent)
+        checks.update(leg_checks(events))
     checks.update(clearance_checks(samples, request["t"], end))
     checks["scale at the MPC not above the request"] = scale_check(samples, request["t"], end)
     if paused:
@@ -229,14 +259,17 @@ def judge_interruption(index: int, row: dict, record: Optional[dict]) -> dict:
     return checks
 
 
-def judge(rows: dict, records: dict) -> tuple[dict, str]:
+def judge(rows: dict, records: dict, note: str = G0) -> tuple[dict, str]:
     """Return ({episode: checks}, verdict): `passed`, `latency-only failure`, `hard failure`."""
+    if note not in (G0, G0B):
+        raise ValueError(f"note must be {G0!r} or {G0B!r}, got {note!r}")
     results = {}
     for index in (*WITHDRAWALS, *INTERRUPTIONS):
         if index not in rows:
             results[index] = {"the episode has a row": (False, "missing")}
         elif index in WITHDRAWALS:
-            results[index] = judge_withdrawal(rows[index], records.get(index), index in PAUSED)
+            results[index] = judge_withdrawal(rows[index], records.get(index),
+                                              index in PAUSED, note)
         else:
             results[index] = judge_interruption(index, rows[index], records.get(index))
     failed = {(index, name) for index, checks in results.items()
@@ -260,9 +293,11 @@ def loss_max(records: dict) -> Optional[float]:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("directory", type=Path)
-    directory = parser.parse_args(argv).directory.expanduser()
-    rows, records = load(directory)
-    results, verdict = judge(rows, records)
+    parser.add_argument("--note", choices=(G0, G0B), default=G0,
+                        help="the pre-stated note to judge by (default: g0, the first gate)")
+    args = parser.parse_args(argv)
+    rows, records = load(args.directory.expanduser())
+    results, verdict = judge(rows, records, args.note)
     for index, checks in results.items():
         row = rows.get(index, {})
         state = ""
@@ -276,7 +311,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             mark = "note" if holds is None else "ok  " if holds else "FAIL"
             print(f"  {mark} {name}: {detail}")
     print(f"dc_G0_max = {loss_max(records)} m")
-    print(f"G0: {verdict}")
+    print(f"{'G0' if args.note == G0 else 'G0b'}: {verdict}")
     return 0 if verdict == "passed" else 1
 
 

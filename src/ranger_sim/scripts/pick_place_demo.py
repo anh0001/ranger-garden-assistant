@@ -192,6 +192,9 @@ BASE_TOLERANCE_M = 0.005
 BASE_YAW_TOLERANCE_RAD = 0.005  # 2 mm sideways at the fingers (0.4 m lever)
 # While translating, turn back only beyond this yaw error (see "Base motion").
 BASE_YAW_REALIGN_RAD = 3 * BASE_YAW_TOLERANCE_RAD
+# (position, yaw) a scripted leg ends within; a caller that does not need the grasp's
+# precision passes a wider pair (the withdrawal's leg back, handover_withdrawal.py).
+BASE_TOLERANCES = (BASE_TOLERANCE_M, BASE_YAW_TOLERANCE_RAD)
 BASE_GAIN = 1.0  # 1/s, proportional drive gain
 BASE_MIN_SPEED_MPS = 0.02  # speed floor so the last centimetres do not crawl
 # Sideways floor, as low as forward. The base steers before it drives (see
@@ -279,30 +282,33 @@ def saturate(err: float, gain: float, floor: float, ceiling: float) -> float:
     return math.copysign(max(floor, min(ceiling, gain * abs(err))), err)
 
 
-def at_pose(target: Pose2D, pose: Pose2D) -> bool:
-    """Whether `pose` is within the base position and yaw tolerances of `target`."""
+def at_pose(target: Pose2D, pose: Pose2D,
+            tolerances: tuple[float, float] = BASE_TOLERANCES) -> bool:
+    """Whether `pose` is within the (position, yaw) `tolerances` of `target`."""
     dx, dy, dyaw = pose_error(target, pose)
-    return math.hypot(dx, dy) < BASE_TOLERANCE_M and abs(dyaw) < BASE_YAW_TOLERANCE_RAD
+    return math.hypot(dx, dy) < tolerances[0] and abs(dyaw) < tolerances[1]
 
 
-def base_turning(target: Pose2D, pose: Pose2D, turning: bool) -> bool:
+def base_turning(target: Pose2D, pose: Pose2D, turning: bool,
+                 tolerances: tuple[float, float] = BASE_TOLERANCES) -> bool:
     """
     Whether the base at `pose` should turn in place next (yaw hysteresis).
 
-    A turn runs until the yaw is within BASE_YAW_TOLERANCE_RAD. While the base
-    translates it turns back only beyond BASE_YAW_REALIGN_RAD, so a turn that
-    a late /cmd_vel carried past the tolerance band does not stop it every
-    update. Once the position is reached, a last turn takes the yaw into the
-    tolerance.
+    A turn runs until the yaw is within the yaw tolerance. While the base
+    translates it turns back only beyond three times that (BASE_YAW_REALIGN_RAD
+    at the default), so a turn that a late /cmd_vel carried past the tolerance
+    band does not stop it every update. Once the position is reached, a last
+    turn takes the yaw into the tolerance.
     """
     dx, dy, dyaw = pose_error(target, pose)
-    deadband = BASE_TOLERANCE_M / 2
+    deadband = tolerances[0] / 2
     settled = abs(dx) < deadband and abs(dy) < deadband
-    threshold = BASE_YAW_TOLERANCE_RAD if (turning or settled) else BASE_YAW_REALIGN_RAD
+    threshold = tolerances[1] if (turning or settled) else 3 * tolerances[1]
     return abs(dyaw) >= threshold
 
 
-def base_command(target: Pose2D, pose: Pose2D, speed: float, turning: bool) -> Pose2D:
+def base_command(target: Pose2D, pose: Pose2D, speed: float, turning: bool,
+                 tolerances: tuple[float, float] = BASE_TOLERANCES) -> Pose2D:
     """
     Body-frame (vx, vy, wz) that moves the base at `pose` towards `target`.
 
@@ -315,7 +321,7 @@ def base_command(target: Pose2D, pose: Pose2D, speed: float, turning: bool) -> P
     dx, dy, dyaw = pose_error(target, pose)
     if turning:
         return 0.0, 0.0, saturate(dyaw, BASE_YAW_GAIN, BASE_MIN_YAW_RATE, BASE_MAX_YAW_RATE)
-    deadband = BASE_TOLERANCE_M / 2
+    deadband = tolerances[0] / 2
     vx = saturate(dx, BASE_GAIN, BASE_MIN_SPEED_MPS, speed) if abs(dx) >= deadband else 0.0
     vy = (
         saturate(dy, BASE_GAIN, BASE_MIN_LATERAL_SPEED_MPS, speed) if abs(dy) >= deadband else 0.0
@@ -459,6 +465,7 @@ class PickPlaceDemo(Node):
     APPROACH_MODE = "sequential"  # the `mode` of the approach result line
     # Wall-clock limit of one base leg; a subclass whose legs are slowed may raise it.
     drive_timeout_sec = BASE_DRIVE_TIMEOUT_SEC
+    base_tolerances = BASE_TOLERANCES  # what a scripted leg ends within
 
     def __init__(self, node_name: str = "pick_place_demo", **node_kwargs) -> None:
         super().__init__(node_name, **node_kwargs)
@@ -626,10 +633,10 @@ class PickPlaceDemo(Node):
                 stale = True
                 continue
             stale = False
-            if at_pose(target, pose):
+            if at_pose(target, pose, self.base_tolerances):
                 return True
-            turning = base_turning(target, pose, turning)
-            command = base_command(target, pose, speed, turning)
+            turning = base_turning(target, pose, turning, self.base_tolerances)
+            command = base_command(target, pose, speed, turning, self.base_tolerances)
             self.leg_cycle(command)
             tw = Twist()
             tw.linear.x, tw.linear.y, tw.angular.z = command

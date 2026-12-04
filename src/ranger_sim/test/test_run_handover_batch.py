@@ -917,7 +917,7 @@ SCRIPT = '[{"field": "valid", "value": false, "clock": "delivery", "from": 1.0, 
 
 
 def test_an_episode_without_the_monitor_names_no_stage_4_argument():
-    contract = batch.contract_settings("off", 0.0, "retarget_while_tracking", "")
+    contract = batch.contract_settings("off", 0.0, "")
     (episode, *_) = batch.select_episodes("baseline", 0, [0], 2, "enforce", contract=contract)
 
     args = batch.launch_arguments(episode, Path("/tmp/r/episodes.csv"), use_nav=False)
@@ -929,18 +929,18 @@ def test_an_episode_without_the_monitor_names_no_stage_4_argument():
 
 
 def test_a_monitored_episode_names_its_stage_4_arguments():
-    contract = batch.contract_settings("P-M", 0.03, "pause_retarget_resume", SCRIPT)
+    contract = batch.contract_settings("P-M", 0.03, SCRIPT)
     (episode, *_) = batch.select_episodes("baseline", 0, [0], 2, "enforce", contract=contract)
 
     args = batch.launch_arguments(episode, Path("/tmp/r/episodes.csv"), use_nav=False)
 
     assert "mechanism:=P-M" in args and "m_park:=0.03" in args
-    assert "mpc_integration:=pause_retarget_resume" in args
+    assert not [a for a in args if a.startswith("mpc_integration")]
     assert f"poll_script:={SCRIPT}" in args and args[-1] == "results_file:=/tmp/r/episodes.csv"
 
 
 def test_a_monitored_episode_without_a_script_passes_none():
-    contract = batch.contract_settings("P-M", 0.0, "retarget_while_tracking", "")
+    contract = batch.contract_settings("P-M", 0.0, "")
     (episode, *_) = batch.select_episodes("baseline", 0, [0], 2, "enforce", contract=contract)
 
     args = batch.launch_arguments(episode, Path("/tmp/r/episodes.csv"), use_nav=False)
@@ -949,18 +949,17 @@ def test_a_monitored_episode_without_a_script_passes_none():
 
 
 @pytest.mark.parametrize("settings", [
-    ("off", 0.03, "retarget_while_tracking", ""),
-    ("off", 0.0, "pause_retarget_resume", ""),
-    ("off", 0.0, "retarget_while_tracking", SCRIPT),
-    ("P-M", -0.01, "retarget_while_tracking", ""),
-    ("P-M", 0.0, "retarget_while_tracking", "[{")])
+    ("off", 0.03, ""),
+    ("off", 0.0, SCRIPT),
+    ("P-M", -0.01, ""),
+    ("P-M", 0.0, "[{")])
 def test_a_stage_4_setting_that_cannot_be_run_is_refused(settings):
     with pytest.raises(ValueError):
         batch.contract_settings(*settings)
 
 
 def test_a_failed_row_carries_the_mechanism_and_the_margin():
-    contract = batch.contract_settings("P-M", 0.03, "retarget_while_tracking", "")
+    contract = batch.contract_settings("P-M", 0.03, "")
     (episode, *_) = batch.select_episodes("baseline", 0, [0], 2, "enforce", contract=contract)
 
     row = batch.episode_row(episode, "bringup_failed")
@@ -1004,6 +1003,30 @@ def test_g0_is_twelve_scripted_withdrawals_and_four_interruption_checks():
                     "facing_change", "faults"):
             assert episode[key] == source[key]
         assert source["hand_extends"]  # an offer, not a set-down
+
+
+def test_g0b_is_g0_on_conditions_that_reach_an_offer():
+    first, second = _g0(), batch.g0b_episodes(0)
+    baseline = {e["episode_id"]: e for e in batch.baseline_episodes(0)}
+
+    assert [e["condition"] for e in second] == [32] * 3 + [8] * 3 + [20] * 3 + [29] * 3 \
+        + [0] * 4
+    assert not {12, 33} & {e["condition"] for e in second}  # the dry one; never an offer
+    # The same scripts in the same places: only the conditions differ.
+    assert [e["poll_script"] for e in second] == [e["poll_script"] for e in first]
+    assert [e["episode_id"] for e in second] == list(range(16))
+    for episode in second:
+        source = baseline[episode["condition"]]
+        assert source["hand_extends"]
+        for key in ("seed", "facing_yaw", "hand_side", "hand_extends", "reaction_delay",
+                    "facing_change", "faults"):
+            assert episode[key] == source[key]
+    assert batch.g0_episodes(0) == first  # the first gate's set is as it was
+
+
+def test_g0b_needs_the_monitor_as_g0_does():
+    with pytest.raises(SystemExit):
+        batch.main(["--dry-run", "--set", "g0b", "--rule-version", "2"])
 
 
 def test_g0_requests_early_in_the_middle_and_late_and_holds_valid_until_then():
@@ -1058,7 +1081,7 @@ def test_every_g0_script_is_one_the_driver_accepts():
 
 
 def test_a_g0_episode_keeps_its_own_script_through_the_runs_settings():
-    contract = batch.contract_settings("P-M", 0.0, "retarget_while_tracking", "")
+    contract = batch.contract_settings("P-M", 0.0, "")
     episodes = batch.select_episodes("g0", 0, [0], 2, "enforce", contract=contract)
 
     assert [e["poll_script"] for e in episodes] == [e["poll_script"] for e in _g0()]

@@ -8,13 +8,18 @@ state machine the kinematic episode runs (handover_contract_episode.py). When a
 poll finds the commitment not valid the reach ends and the withdrawal runs:
 
   HAND_BACK  targets that move back along the approach by retreat_distance from
-             the MEASURED tool pose, on ~/target_request; complete when the
-             measured tool is within hand_back_tolerance of the slide's end
+             the MEASURED tool pose, on ~/target_request, the first already
+             hand_back_lead back (outside the MPC's tolerance, so the MPC does
+             not hold REACHED while the target creeps out of it); complete when
+             the measured tool is within hand_back_tolerance of the slide's end
              (the MPC's reported state is not used)
   CARRY      the arm back to the trajectory controller, the base to navigation,
              the planned motion to the carry pose; not interrupted
-  BASE_BACK  the scripted legs to the pre-standoff along the route search; the
-             leg's per-cycle hook polls and ends it on a cancellation
+  BASE_BACK  the scripted legs to the pre-standoff along the route search,
+             planned once when the leg starts (its budget is the contract's
+             base_back_budget of that route) and ended within its RETREAT_TOLERANCES,
+             not the grasp's; the leg's per-cycle hook polls and ends it on a
+             cancellation
 
 RETURNED ends the episode with the outcome `withdrawn` (a drive away follows);
 the forced refresh of the full contract is not built here. ABORTED ends it
@@ -25,8 +30,7 @@ Parameters (beside the baseline's):
   mechanism        off | P-M (off: the plain baseline). Admission (P-A, P-AM) and
                    the delivery mode protocol are not built on this side yet.
   m_park           the contract's margin in m
-  mpc_integration  retarget_while_tracking | pause_retarget_resume (G0's routes)
-  hand_back_tolerance, pause_settle
+  hand_back_tolerance, hand_back_lead
   poll_script      G0's script: a JSON list of overrides of what a poll measures,
                    each {"field", "value", "clock", "from", "to"}:
                      field  valid | recoverable | pre_free (a poll's fields), or
@@ -71,19 +75,20 @@ base = _load_sibling("handover_baseline")
 # The contract and the park pose's prediction. Their handover_core is another
 # module instance than the baseline's: persons and poses pass by their fields.
 contract_sim = _load_sibling("handover_contract_episode")
-cc = contract_sim.cc
+cc, sim = contract_sim.cc, contract_sim.sim
 reach, core, pick = base.reach, base.core, base.pick
 
 MECHANISMS = (cc.MECHANISM_OFF, "P-M")
-RETARGET, PAUSE_RETARGET = "retarget_while_tracking", "pause_retarget_resume"
-MPC_INTEGRATIONS = (RETARGET, PAUSE_RETARGET)
 WITHDRAWN = "withdrawn"
 ABORT_OUTCOME = contract_sim.ABORT_OUTCOME
 POLL_SEC = 0.05  # 20 Hz
 # Above the handover launch's MPC position tolerance (0.015 m): the MPC stops inside its
 # own tolerance of the slide's end, so a tighter test here would never see the leg end.
 HAND_BACK_TOLERANCE_M = 0.02
-PAUSE_SETTLE_SEC = 0.2
+# The slide's first target is this far back: above the same MPC tolerance, so the MPC
+# tracks from the first target on. At the retreat speed the target took 0.5 s to leave
+# the tolerance, and a request made at REACHED moved the tool only after that (G0).
+HAND_BACK_LEAD_M = 0.02
 CARRY_TOLERANCE_RAD = 0.05
 POLL_FIELDS = ("valid", "recoverable", "pre_free")
 PAUSE_FIELD = "pause"
@@ -169,10 +174,11 @@ class HandoverWithdrawal(base.HandoverBaseline):
         mechanism = p("mechanism", cc.MECHANISM_OFF).value
         core.check_choice("mechanism", mechanism, MECHANISMS)
         self.contract = cc.Contract(mechanism, float(p("m_park", 0.0).value))
-        self.mpc_integration = p("mpc_integration", RETARGET).value
-        core.check_choice("mpc_integration", self.mpc_integration, MPC_INTEGRATIONS)
         self._hand_back_tolerance = float(p("hand_back_tolerance", HAND_BACK_TOLERANCE_M).value)
-        self._pause_settle = float(p("pause_settle", PAUSE_SETTLE_SEC).value)
+        self._hand_back_lead = float(p("hand_back_lead", HAND_BACK_LEAD_M).value)
+        if self._hand_back_lead < 0.0:
+            raise ValueError(f"hand_back_lead must not be negative, got {self._hand_back_lead}")
+        self._base_back_budget: Optional[float] = None  # fixed when BASE_BACK starts
         self._script = parse_script(p("poll_script", "").value)
         self._event_pub = self.create_publisher(String, "~/withdrawal", 10)
         self._plan: Optional[pick.TransferPlan] = None
@@ -244,7 +250,8 @@ class HandoverWithdrawal(base.HandoverBaseline):
         return cc.Poll(
             now=now, hard_stop=(self._safety_state or "").startswith(base.SAFETY_STOP),
             leg_complete=leg_complete, arm_at_carry=at_carry,
-            arm_on_trajectory=on_trajectory and not at_carry, **values)
+            arm_on_trajectory=on_trajectory and not at_carry,
+            base_back_budget=self._base_back_budget, **values)
 
     def _due(self) -> bool:
         now = self._clock_sec()
@@ -372,9 +379,9 @@ class HandoverWithdrawal(base.HandoverBaseline):
             self._requests = self._monitor.attempts
             self._emit("request", leg)
         self._emit("leg_start", leg)
+        if leg == cc.BASE_BACK:
+            self._base_back_budget = None  # until _base_back has planned the route
         if leg == cc.HAND_BACK:
-            if self.mpc_integration == PAUSE_RETARGET:
-                self._hold_scale(0.0, self._pause_settle)
             position, yaw = episode.target
             start = self._tcp_in_odom() or position
             distance = self._hand_back_distance(start, yaw)
@@ -405,16 +412,12 @@ class HandoverWithdrawal(base.HandoverBaseline):
         while rclpy.ok() and self._clock_sec() < until and time.time() < deadline:
             rclpy.spin_once(self, timeout_sec=reach.STATE_POLL_SEC)
 
-    def _hold_scale(self, scale: float, seconds: float) -> None:
-        self._governor_scale = scale
-        self._scale_pub.publish(Float64(data=scale))
-        self._spin_clock(seconds)
-
     def _hand_back_cycle(self) -> bool:
         """Send the slide's next target and spin one poll period; True when the tool is there."""
         start, end, yaw, began = self._slide
-        point = reach.slide_point(start, end, self._settings["retreat_speed"],
-                                  self._clock_sec() - began)
+        speed = self._settings["retreat_speed"]
+        point = reach.slide_point(start, end, speed,
+                                  self._clock_sec() - began + self._hand_back_lead / speed)
         self._offer_pub.publish(self.pose_message(point, yaw))
         self._spin_clock(POLL_SEC)
         tcp = self._tcp_in_odom()
@@ -441,10 +444,23 @@ class HandoverWithdrawal(base.HandoverBaseline):
 
     def _base_back(self, episode) -> tuple[bool, bool]:
         """Drive back to the pre-standoff: (complete, route found); a cancel ends the leg."""
+        label = "withdraw to the pre-standoff"
         try:
-            return self.drive(episode.standoff.pre_pose, "withdraw to the pre-standoff"), True
+            legs = self.route(episode.standoff.pre_pose, label)
         except base.NoRoute:
             return False, False
+        if self._base_back_budget is None:  # once per start of the leg
+            scale = self.cfg.ramp.scale_near  # the lowest scale the governor moves at
+            start = self._odom_pose() or legs[0]
+            self._base_back_budget = cc.base_back_budget(
+                start, legs, sim.GATE_SPEED_MPS * scale, sim.GATE_YAW_RATE_RPS * scale)
+            self.get_logger().info(f"{label}: {len(legs)} leg(s), budget "
+                                   f"{self._base_back_budget:.1f} s")
+        self.base_tolerances = cc.RETREAT_TOLERANCES
+        try:
+            return self.follow(legs, label), True
+        finally:
+            self.base_tolerances = pick.BASE_TOLERANCES
 
     def _continue(self, episode) -> str:
         """Carry out the continuation after the reach ended: WITHDRAWN or ABORT_OUTCOME."""

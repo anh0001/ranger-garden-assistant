@@ -283,24 +283,27 @@ class ScriptedLeg:
     scale, at speed_factor of the command; no step overshoots the target.
     """
 
-    def __init__(self, target: Pose2D, timing: SimTiming) -> None:
+    def __init__(self, target: Pose2D, timing: SimTiming,
+                 tolerances: tuple[float, float] = (BASE_TOLERANCE_M,
+                                                    BASE_YAW_TOLERANCE_RAD)) -> None:
         self.target = target
         self._t = timing
+        self._tolerances = tolerances  # (position, yaw), pick_place_demo's base_tolerances
         self._turning = False
         self._stand_left: Optional[float] = None  # None: the stand has not begun
 
     def arrived(self, pose: Pose2D) -> bool:
         """Whether `pose` is within the controller's position and yaw tolerances."""
         dx, dy, dyaw = _pose_error(self.target, pose)
-        return math.hypot(dx, dy) < BASE_TOLERANCE_M and abs(dyaw) < BASE_YAW_TOLERANCE_RAD
+        return math.hypot(dx, dy) < self._tolerances[0] and abs(dyaw) < self._tolerances[1]
 
     def advance(self, pose: Pose2D, scale: float, dt: float) -> tuple[Pose2D, float, float]:
         """Return the pose after `dt` at speed scale `scale`, its linear speed and yaw rate."""
         dx, dy, dyaw = _pose_error(self.target, pose)
-        deadband = BASE_TOLERANCE_M / 2
+        deadband = self._tolerances[0] / 2
         settled = abs(dx) < deadband and abs(dy) < deadband
-        threshold = (BASE_YAW_TOLERANCE_RAD if (self._turning or settled)
-                     else BASE_YAW_REALIGN_RAD)
+        threshold = (self._tolerances[1] if (self._turning or settled)
+                     else 3 * self._tolerances[1])
         self._turning = abs(dyaw) >= threshold
         if self._turning:
             wz = _saturate(dyaw, BASE_YAW_GAIN, BASE_MIN_YAW_RATE, BASE_MAX_YAW_RATE)

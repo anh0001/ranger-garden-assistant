@@ -265,15 +265,71 @@ def test_the_carry_leg_is_judged_only_when_it_ends():
 
 
 def test_a_first_withdrawal_that_times_out_waits_and_a_second_one_aborts():
+    budget = cc.HAND_BACK_BUDGET_SEC
     first, _ = _withdrawing(cc.HAND_BACK)
-    waiting, actions = cc.step(first, _poll(15.0, valid=False))
+    inside, actions = cc.step(first, _poll(budget - 0.5, valid=False))
+    assert inside == first and actions == ()
+    waiting, actions = cc.step(first, _poll(budget, valid=False))
     assert waiting.state == cc.ABORT_WAIT and actions == (cc.CANCEL,)
-    second, actions = cc.step(waiting, _poll(16.0, valid=False))
+    second, actions = cc.step(waiting, _poll(budget + 1.0, valid=False))
     assert second.state == cc.WITHDRAWING and second.attempts == 2
     assert actions == (cc.start(cc.HAND_BACK),)
-    ended, actions = cc.step(second, _poll(31.0, valid=False))
+    assert second.t_leg == budget + 1.0  # the second attempt's leg has its own budget
+    ended, actions = cc.step(second, _poll(2 * budget + 1.0, valid=False))
 
     assert ended.state == cc.ABORTED and actions == (cc.CANCEL,)
+
+
+def test_each_leg_has_its_own_budget_from_its_own_start():
+    state, _ = _withdrawing(cc.HAND_BACK)
+    state, actions = cc.step(state, _poll(6.0, valid=False, leg_complete=True))
+    assert state.leg == cc.CARRY and state.t_leg == 6.0
+    state, actions = cc.step(state, _poll(9.0, valid=False, leg_complete=True))
+    assert state.leg == cc.BASE_BACK and state.t_leg == 9.0
+    # 17 s after the request: the old 15 s total would have ended it here.
+    going, actions = cc.step(state, _poll(17.0, valid=False, base_back_budget=12.0))
+    assert going == state and actions == ()
+    late, actions = cc.step(state, _poll(21.0, valid=False, base_back_budget=12.0))
+    assert late.state == cc.ABORT_WAIT and actions == (cc.CANCEL,)
+    home, actions = cc.step(state, _poll(20.0, valid=False, leg_complete=True,
+                                         base_back_budget=12.0))
+    assert home.state == cc.RETURNED
+
+
+def test_a_carry_that_ends_after_its_budget_is_cancelled_when_it_ends():
+    state, _ = _withdrawing(cc.CARRY, arm_on_trajectory=True)
+    ended, actions = cc.step(state, _poll(cc.CARRY_BUDGET_SEC, valid=False, leg_complete=True))
+
+    assert ended.state == cc.ABORT_WAIT and actions == (cc.CANCEL,)
+
+
+def test_the_base_back_budget_is_the_routes_time_at_the_gates_limits_and_a_margin():
+    start, via, goal = (0.0, 0.0, 0.0), (0.5, 0.0, 0.3), (0.5, 0.2, 0.0)
+
+    one = cc.base_back_budget(start, (via,), 0.1, 0.15)
+    two = cc.base_back_budget(start, (via, goal), 0.1, 0.15)
+
+    assert one == pytest.approx(0.3 / 0.15 + 0.5 / 0.1 + cc.BASE_BACK_MARGIN_SEC)
+    assert two == pytest.approx(one + 0.3 / 0.15 + 0.2 / 0.1 + cc.BASE_BACK_MARGIN_SEC)
+    assert cc.base_back_budget(start, (), 0.1, 0.15) == 0.0
+    assert cc.base_back_budget(start, ((9.0, 0.0, 0.0),), 0.1, 0.15) == cc.BASE_BACK_CAP_SEC
+    # A turn the short way round: 6.2 rad apart is 0.083 rad of turning.
+    assert cc.base_back_budget((0.0, 0.0, 3.1), ((0.0, 0.0, -3.1),), 0.1, 0.15) == pytest.approx(
+        (2 * math.pi - 6.2) / 0.15 + cc.BASE_BACK_MARGIN_SEC)
+
+
+@pytest.mark.parametrize("speed, yaw_rate", [(0.0, 0.15), (0.1, 0.0), (-0.1, 0.15)])
+def test_the_base_back_budget_refuses_a_speed_that_does_not_move(speed, yaw_rate):
+    with pytest.raises(ValueError):
+        cc.base_back_budget((0.0, 0.0, 0.0), ((1.0, 0.0, 0.0),), speed, yaw_rate)
+
+
+def test_the_leg_budget_is_the_drivers_for_base_back_and_never_above_the_cap():
+    assert cc.leg_budget(cc.HAND_BACK, _poll(base_back_budget=3.0)) == cc.HAND_BACK_BUDGET_SEC
+    assert cc.leg_budget(cc.CARRY, _poll(base_back_budget=3.0)) == cc.CARRY_BUDGET_SEC
+    assert cc.leg_budget(cc.BASE_BACK, _poll(base_back_budget=3.0)) == 3.0
+    assert cc.leg_budget(cc.BASE_BACK, _poll()) == cc.BASE_BACK_CAP_SEC
+    assert cc.leg_budget(cc.BASE_BACK, _poll(base_back_budget=99.0)) == cc.BASE_BACK_CAP_SEC
 
 
 def test_the_abort_wait_recovers_from_the_leg_the_measurement_calls_for():

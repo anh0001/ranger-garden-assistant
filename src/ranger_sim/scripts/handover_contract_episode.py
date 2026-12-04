@@ -116,6 +116,7 @@ class ContractEpisode(sim.KinematicEpisode):
         self._pending: tuple = ()
         self._arm = ARM_CARRY
         self._attempts_counted = 0
+        self._base_back_budget: Optional[float] = None
         super().__init__(spec, cfg, motion, timing)
 
     # ---- admission and the protocol ---------------------------------------------------------
@@ -224,7 +225,8 @@ class ContractEpisode(sim.KinematicEpisode):
             recoverable=cc.recoverable(self.base, pre, person, self.cfg),
             pre_free=route_found and cc.pre_standoff_free(pre, person, self.cfg),
             leg_complete=leg_complete, arm_at_carry=self._arm == ARM_CARRY,
-            arm_on_trajectory=self._arm == ARM_TRAJECTORY)
+            arm_on_trajectory=self._arm == ARM_TRAJECTORY,
+            base_back_budget=self._base_back_budget)
 
     def _tick(self) -> None:
         super()._tick()
@@ -270,7 +272,13 @@ class ContractEpisode(sim.KinematicEpisode):
             self._arm = ARM_TRAJECTORY
             return leg, self.now + self._w.carry_sec
         route = self.motion.plan_route(self.base, self.standoff.pre_pose, self.measured)
-        legs = None if route is None else [sim.ScriptedLeg(via, self._t) for via in route]
+        self._base_back_budget = None
+        if route is None:
+            return leg, None, self.now + self._t.drive_timeout_sec
+        scale = self.cfg.ramp.scale_near  # the lowest scale the governor moves at
+        self._base_back_budget = cc.base_back_budget(
+            self.base, tuple(route), sim.GATE_SPEED_MPS * scale, sim.GATE_YAW_RATE_RPS * scale)
+        legs = [sim.ScriptedLeg(via, self._t, cc.RETREAT_TOLERANCES) for via in route]
         return leg, legs, self.now + self._t.drive_timeout_sec
 
     def _advance_base(self, run) -> tuple[Optional[bool], bool, bool]:

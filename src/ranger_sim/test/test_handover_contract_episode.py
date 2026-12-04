@@ -146,7 +146,7 @@ def test_a_turn_that_leaves_the_base_inside_the_margin_band_is_withdrawn_from():
 
 
 def test_a_withdrawal_that_times_out_twice_ends_commit_aborted(turn_in_reach):
-    # WITHDRAWING, 15 s since t_w: ABORT_WAIT after the first attempt, ABORTED after
+    # HAND_BACK past its budget: ABORT_WAIT after the first attempt, ABORTED after
     # the second. A hand that takes 20 s to come back never completes its leg.
     slow = ce.WithdrawalTiming(latency_sec=0.3, hand_back_sec=20.0, carry_sec=3.0)
 
@@ -156,6 +156,19 @@ def test_a_withdrawal_that_times_out_twice_ends_commit_aborted(turn_in_reach):
     assert row["outcome"] == ce.ABORT_OUTCOME
     assert (row["withdrawals"], row["withdrawals_returned"], row["refreshes"]) == (2, 0, 0)
     assert row["viol_stop_distance_sec"] == 0.0
+
+
+def test_slower_legs_inside_their_own_budgets_still_return(turn_in_reach):
+    # 6.4 s and 4.5 s are inside HAND_BACK's and CARRY's budgets: each leg is judged
+    # against its own, from its own start.
+    slow = ce.WithdrawalTiming(latency_sec=0.3, hand_back_sec=6.4, carry_sec=4.5)
+    quick = ce.run_episode(turn_in_reach, RULE_2, CFG, contract=cc.Contract("P-M"))
+
+    row = ce.run_episode(turn_in_reach, RULE_2, CFG, contract=cc.Contract("P-M"),
+                         withdrawal=slow)
+
+    assert (row["withdrawals"], row["withdrawals_returned"]) == (1, 1)
+    assert row["duration_sec"] - quick["duration_sec"] > 2.0
 
 
 # ---- the admission ------------------------------------------------------------------------
