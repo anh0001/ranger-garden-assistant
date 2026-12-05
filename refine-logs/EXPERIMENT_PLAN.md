@@ -899,6 +899,33 @@ episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
       (4) open item 1, which weights, still blocking R012 and the traced-row dry run.
     - Nothing was run. D stays closed until R014 is pre-stated and checksummed.
 
+39. **R014 pre-stated (2026-12-05, under the user's delegation "Guide and succesffully
+    implement the plan idea till done. Provide the best decision.").** `R014_PRESTATED.md`
+    and its checksum, written before any run on D, hold the choices made before the data they
+    govern. In short:
+    - **Open item 8:** P0 is never the method. The method of Claim 1 is P-A only, at the
+      smallest passing margin. `dc_G0_max` is 0.009 m; G0's own 0.0195 m is reported beside
+      it.
+    - **The monitor candidate for M7:** P-AM, passing under all three timings of the bracket.
+    - **Open item 1:** `stage3_lockplace`'s weights replay the 13 rows, after a
+      reproduction.
+    - **Open item 2:** the held-out bands go on C's specs.
+    - **Open item 7:** "robust" is a condition of Claim 1.
+    - **Open item 3:** C's specs with the old trigger, and the Gazebo turn times by
+      quantile midpoints.
+    - **P-M and P-AM are not played on C or C_turn.**
+    - **Built for it:**
+      - the bracket of the withdrawal's timing (`config/handover_withdrawal_bracket/`, a
+        BASE_BACK dwell in the kinematic withdrawal only), covering the 36 Gazebo
+        withdrawals;
+      - the grid tool;
+      - the tables tool, with the paired delivery outcomes, validated against Stage 1b's
+        published set B values.
+    - **A test incident is disclosed there:** a refusal test, run before its refusal existed,
+      played episode 0 of D, C and C_turn 12 times, unread. Whether C's opening is still
+      "once" goes to the user before R022, together with M7's size, the monitor's wording,
+      the reach-triggered turn times and the binding `dc_G0_max`.
+
 ## Final Checklist
 
 - [x] Main paper tables are covered (Tables 1 to 5)
@@ -907,3 +934,4 @@ episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
 - [x] Frontier contribution is explicitly not claimed
 - [x] Nice-to-have runs are separated from must-run runs
 - [ ] Open items answered before the milestone they block: 9 (M1), 1 (M3), 8 (M4), 2, 6, 7 (M6), 3 (M0, M6, M7)
+  (2026-12-05: 1, 2, 3 except the reach-triggered turn times, 7 and 8 in `R014_PRESTATED.md`)

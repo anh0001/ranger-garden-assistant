@@ -248,6 +248,7 @@ def test_a_locked_run_writes_its_label_and_run_json(tmp_path):
     assert _run_json(tmp_path / "out") == {
         "set": "A", "decisions": f"policy:{weights}", "label": "random_lock_seed0",
         "offer_lock": "hand", "mechanism": "off", "m_park": 0.0, "episodes": 3,
+        "withdrawal": None,
         "weights_sha256": hashlib.sha256(weights.read_bytes()).hexdigest()}
 
 
@@ -449,3 +450,139 @@ def test_a_contract_together_with_an_offer_lock_is_refused(tmp_path):
              "--label", "random_lock_seed0", "--mechanism", "P-AM")
 
     assert not (tmp_path / "out").exists()
+
+
+# --withdrawal: the kinematic withdrawal's timing for the monitor's episodes. Made-up
+# values only; no fitted file and no episode of D is played here.
+MADE_UP_WITHDRAWAL = {"latency_moving_sec": 0.9, "latency_still_sec": 0.7,
+                      "hand_back_settle_sec": -0.1, "advance_rate_mps": 0.2, "carry_sec": 3.5,
+                      "carry_per_progress_sec": 1.0, "hand_back_base_m": 0.05,
+                      "base_back_still_sec": 0.6}
+
+
+def _withdrawal_file(tmp_path, values=None, name="made_up_slow.json"):
+    path = tmp_path / name
+    path.write_text(json.dumps(values or MADE_UP_WITHDRAWAL))
+    return path
+
+
+def test_a_withdrawal_file_reaches_the_monitors_episodes_in_every_worker(tmp_path):
+    path = _withdrawal_file(tmp_path)
+    timing = simbatch.contract_sim.withdrawal_from_values(MADE_UP_WITHDRAWAL)
+    contract = simbatch.commitment.Contract("P-M", 0.03)
+    out = tmp_path / "out"
+
+    assert simbatch.main(["--set", "A", "--decisions", "rule2", "--only", "4", "28",
+                          "--mechanism", "P-M", "--m-park", "0.03", "--withdrawal", str(path),
+                          "--jobs", "2", "--out", str(out)]) == 0
+
+    specs = simbatch.select_specs("A", "rule2", only=[4, 28], contract=contract)
+    expected = [simbatch.contract_sim.run_episode(spec, simbatch.rules_v2.RuleDecisionsV2,
+                                                  simbatch.CFG, contract=contract,
+                                                  withdrawal=timing) for spec in specs]
+    rows = _rows(out)
+    assert [r["withdrawals"] for r in rows] == [str(e["withdrawals"]) for e in expected]
+    assert [r["duration_sec"] for r in rows] == [str(e["duration_sec"]) for e in expected]
+
+
+@pytest.mark.parametrize("mechanism", ["P0", "P-A"])
+def test_without_the_monitor_the_withdrawal_timing_changes_no_row(mechanism):
+    # The premise of the 2026-12-05 amendment: P0 and P-A never enter the withdrawal model.
+    contract = simbatch.commitment.Contract(mechanism, 0.03 if mechanism == "P-A" else 0.0)
+    extreme = simbatch.contract_sim.withdrawal_from_values(
+        {**MADE_UP_WITHDRAWAL, "carry_sec": 30.0, "latency_moving_sec": 5.0,
+         "latency_still_sec": 5.0, "base_back_still_sec": 9.0})
+    specs = simbatch.select_specs("A", "rule2", only=[2, 4, 16, 28, 33], contract=contract)
+
+    plain = [simbatch.play(spec, "rule2", contract=contract) for spec in specs]
+    timed = [simbatch.play(spec, "rule2", contract=contract, withdrawal=extreme)
+             for spec in specs]
+
+    assert plain == timed
+
+
+def test_the_withdrawal_file_is_named_and_checksummed_in_run_json(tmp_path):
+    path = _withdrawal_file(tmp_path)
+    out = tmp_path / "out"
+
+    assert simbatch.main(["--set", "A", "--decisions", "rule2", "--only", "4",
+                          "--mechanism", "P-AM", "--m-park", "0.03", "--withdrawal", str(path),
+                          "--out", str(out)]) == 0
+
+    run = _run_json(out)
+    assert run["withdrawal"] == {"name": "made_up_slow", "file": str(path),
+                                 "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                                 "values": MADE_UP_WITHDRAWAL}
+
+
+def test_a_run_without_a_withdrawal_file_says_so(tmp_path):
+    out = tmp_path / "out"
+
+    assert simbatch.main(["--set", "A", "--decisions", "rule2", "--only", "4",
+                          "--mechanism", "P-A", "--out", str(out)]) == 0
+
+    assert _run_json(out)["withdrawal"] is None
+
+
+@pytest.mark.parametrize("mechanism", ["off", "P0", "P-A"])
+def test_a_withdrawal_file_is_refused_without_the_monitor(tmp_path, mechanism):
+    out = tmp_path / "out"
+
+    with pytest.raises(SystemExit, match="monitor"):
+        simbatch.main(["--set", "A", "--decisions", "rule2", "--only", "4",
+                       "--mechanism", mechanism, "--withdrawal", str(_withdrawal_file(tmp_path)),
+                       "--out", str(out)])
+
+    assert not out.exists()
+
+
+@pytest.fixture
+def never_play(monkeypatch):
+    """Make any attempt to play an episode fail the test before the episode runs."""
+    def refuse(*args, **kwargs):
+        raise AssertionError("an episode was about to be played")
+    monkeypatch.setattr(simbatch, "run_specs", refuse)
+    monkeypatch.setattr(simbatch, "play", refuse)
+
+
+@pytest.mark.parametrize("name", ["D", "C", "C_turn"])
+@pytest.mark.parametrize("mechanism", ["P-M", "P-AM"])
+def test_the_monitor_on_a_turn_set_needs_a_withdrawal_file(
+        tmp_path, never_play, name, mechanism):
+    # never_play: a turn set's episode is never played by a test, not even a failing one.
+    out = tmp_path / "out"
+
+    with pytest.raises(SystemExit, match="--withdrawal"):
+        simbatch.main(["--set", name, "--decisions", "rule2", "--only", "0",
+                       "--mechanism", mechanism, "--m-park", "0.03", "--open-confirmation",
+                       "--out", str(out)])
+
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("values, message", [
+    ({k: v for k, v in MADE_UP_WITHDRAWAL.items() if k != "carry_sec"}, "missing"),
+    ({**MADE_UP_WITHDRAWAL, "latency_moving_sec": -0.1}, "must not be negative"),
+    ({**MADE_UP_WITHDRAWAL, "spare": 1.0}, "unknown"),
+])
+def test_a_bad_withdrawal_file_is_refused_before_any_episode(tmp_path, values, message):
+    out = tmp_path / "out"
+
+    with pytest.raises(SystemExit, match=message):
+        simbatch.main(["--set", "A", "--decisions", "rule2", "--only", "4",
+                       "--mechanism", "P-M", "--m-park", "0.03",
+                       "--withdrawal", str(_withdrawal_file(tmp_path, values)),
+                       "--out", str(out)])
+
+    assert not out.exists()
+
+
+def test_a_missing_withdrawal_file_is_refused(tmp_path):
+    out = tmp_path / "out"
+
+    with pytest.raises(SystemExit, match="withdrawal"):
+        simbatch.main(["--set", "A", "--decisions", "rule2", "--only", "4",
+                       "--mechanism", "P-M", "--m-park", "0.03",
+                       "--withdrawal", str(tmp_path / "absent.json"), "--out", str(out)])
+
+    assert not out.exists()

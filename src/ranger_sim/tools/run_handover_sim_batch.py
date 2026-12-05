@@ -36,6 +36,11 @@ Deciders (--decisions): rule1 (handover_core.RuleDecisions), rule2
   off and 0): the commitment contract (handover_commitment.py) the episodes run under,
   written to every row (mechanism, m_park) and to run.json. A contract replaces the
   offer lock: the two together are refused.
+  --withdrawal <timing.json> (P-M or P-AM only): the kinematic withdrawal's timing, a
+  JSON object of handover_contract_episode.WithdrawalTiming values (the fitted file is
+  config/handover_withdrawal_fit.json); without it the contract episode's placeholder
+  is used, which is refused on D, C and C_turn. run.json names the file, its sha256
+  and its values.
 
 Each episode is scripts/handover_episode.py's run_episode with the decider,
 the row goes to <out>/episodes.csv in the recorder's columns (an existing
@@ -278,33 +283,41 @@ def analyze():
 
 
 def play(spec, decider: str, timing=None, factory: Optional[Callable] = None,
-         contract=NO_CONTRACT) -> dict:
-    """Play one spec with a fresh decider (from `factory` if given); its row, with feasible."""
+         contract=NO_CONTRACT, withdrawal=None) -> dict:
+    """
+    Play one spec with a fresh decider (from `factory` if given); its row, with feasible.
+
+    `withdrawal`: the kinematic withdrawal's WithdrawalTiming (None: the contract
+    episode's placeholder); it is reached only through the monitor.
+    """
     row = contract_sim.run_episode(spec, factory or decisions_factory(decider), CFG,
-                                   timing or sim.SimTiming(), contract)
+                                   timing or sim.SimTiming(), contract, withdrawal)
     return {**row, "feasible": int(feasible(spec, row))}
 
 
 def run_specs(specs: list, decider: str, jobs: int = 1, timing=None,
-              offer_lock: str = policy.OFFER_LOCK_OFF, contract=NO_CONTRACT) -> list[dict]:
+              offer_lock: str = policy.OFFER_LOCK_OFF, contract=NO_CONTRACT,
+              withdrawal=None) -> list[dict]:
     """
     Play every spec; return the rows in the specs' order.
 
     jobs > 1: forked processes, each playing every jobs-th spec (fork: the
     modules loaded by path and the specs are inherited, nothing is pickled
-    but the rows). `offer_lock` goes into the one factory the workers inherit.
+    but the rows). `offer_lock` goes into the one factory the workers inherit,
+    and `withdrawal` into every episode.
     """
     # A policy file is read once, before any fork; the lock is in this factory.
     factory = decisions_factory(decider, offer_lock)
     if jobs <= 1 or len(specs) <= 1:
-        return [play(spec, decider, timing, factory, contract) for spec in specs]
+        return [play(spec, decider, timing, factory, contract, withdrawal) for spec in specs]
     context = multiprocessing.get_context("fork")
     results = context.Queue()
 
     def work(first: int) -> None:
         for index in range(first, len(specs), jobs):
             try:
-                results.put((index, play(specs[index], decider, timing, factory, contract)))
+                results.put((index, play(specs[index], decider, timing, factory, contract,
+                                         withdrawal)))
             except Exception as error:  # reported by the parent, never swallowed
                 results.put((index, f"{type(error).__name__}: {error}"))
 
@@ -350,6 +363,10 @@ def _parser() -> argparse.ArgumentParser:
                         help="the contract's margin in m (0, 0.03 or 0.07; default 0)")
     parser.add_argument("--open-confirmation", action="store_true",
                         help="play set C or C_turn (once, after the freeze)")
+    parser.add_argument("--withdrawal", type=Path, default=None,
+                        help="the kinematic withdrawal's timing, a JSON file of "
+                             "WithdrawalTiming values (P-M or P-AM only; required for "
+                             "them on D, C and C_turn)")
     parser.add_argument("--out", type=Path, required=True, help="result directory")
     return parser
 
@@ -376,11 +393,42 @@ def contract_of(args: argparse.Namespace):
     return contract
 
 
-def run_record(args: argparse.Namespace, episodes: int) -> dict:
+def withdrawal_of(args: argparse.Namespace, contract) -> tuple:
+    """
+    Return (WithdrawalTiming or None, run.json's withdrawal entry or None).
+
+    ValueError: a file without a mechanism that has the monitor, the monitor on
+    D, C or C_turn without a file (the placeholder is never played there), and an
+    unreadable file or one with an unknown, missing or bad value.
+    """
+    path = args.withdrawal
+    if path is not None and not contract.monitor:
+        raise ValueError("--withdrawal is the monitor's: give --mechanism P-M or P-AM")
+    if path is None:
+        if contract.monitor and args.set in turn_sets.TURN_SETS:
+            raise ValueError(f"--mechanism {args.mechanism} on set {args.set} needs "
+                             f"--withdrawal (the placeholder timing is not played there)")
+        return None, None
+    path = path.expanduser()
+    try:
+        data = path.read_bytes()
+        values = json.loads(data)
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"withdrawal file {path}: {error}") from error
+    if not isinstance(values, dict):
+        raise ValueError(f"withdrawal file {path}: a JSON object of values is needed")
+    timing = contract_sim.withdrawal_from_values(values)
+    entry = {"name": path.stem, "file": str(path),
+             "sha256": hashlib.sha256(data).hexdigest(), "values": values}
+    return timing, entry
+
+
+def run_record(args: argparse.Namespace, episodes: int, withdrawal=None) -> dict:
     """Return run.json's content: the set, the decider, the label, the lock, the weights."""
     record = {"set": args.set, "decisions": args.decisions,
               "label": row_label(args.decisions, args.label), "offer_lock": args.offer_lock,
-              "mechanism": args.mechanism, "m_park": args.m_park, "episodes": episodes}
+              "mechanism": args.mechanism, "m_park": args.m_park, "episodes": episodes,
+              "withdrawal": withdrawal}
     if args.decisions.startswith(POLICY_PREFIX):
         weights = Path(args.decisions[len(POLICY_PREFIX):]).expanduser()
         record["weights_sha256"] = hashlib.sha256(weights.read_bytes()).hexdigest()
@@ -397,6 +445,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     check_lock(args.decisions, args.label, args.offer_lock)  # and a lock its label hides
     try:
         contract = contract_of(args)  # and a contract that is refused
+        withdrawal, withdrawal_entry = withdrawal_of(args, contract)  # and a bad timing
     except ValueError as error:
         raise SystemExit(str(error)) from error
     out = args.out.expanduser()
@@ -407,11 +456,12 @@ def main(argv: Optional[list[str]] = None) -> int:
                          args.label, contract)
     started = time.time()
     rows = run_specs(specs, args.decisions, args.jobs, offer_lock=args.offer_lock,
-                     contract=contract)
+                     contract=contract, withdrawal=withdrawal)
     for row in rows:
         metrics_model.write_row(results, row)
     out.mkdir(parents=True, exist_ok=True)
-    (out / RUN_NAME).write_text(json.dumps(run_record(args, len(rows)), indent=2) + "\n")
+    record = run_record(args, len(rows), withdrawal_entry)
+    (out / RUN_NAME).write_text(json.dumps(record, indent=2) + "\n")
     outcomes = Counter(row["outcome"] for row in rows)
     print(f"{len(rows)} episodes in {time.time() - started:.1f} s -> {results}")
     print(", ".join(f"{name}: {n}" for name, n in sorted(outcomes.items())))

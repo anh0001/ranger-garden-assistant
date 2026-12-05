@@ -159,6 +159,9 @@ class WithdrawalTiming:
     carry_per_progress_sec: float = 0.0  # added to carry_sec per unit of the reach done
     hand_back_base_m: float = 0.0  # the base's travel back during HAND_BACK, reach ended
     base_back_still_sec: Optional[float] = None  # the retreat legs' stand; None: the timing's
+    # The bracket's slow end (refine-logs/R014_PRESTATED.md; off by default): BASE_BACK
+    # first stands this long, its budget and deadline extended by as much.
+    base_back_dwell_sec: float = 0.0
 
     def carry(self, progress: float) -> float:
         """CARRY's duration for a request that found `progress` (0 to 1) of the reach done."""
@@ -458,7 +461,7 @@ class ContractEpisode(sim.KinematicEpisode):
         route = self.motion.plan_route(self.base, self.standoff.pre_pose, self.measured)
         self._base_back_budget = None
         if route is None:
-            return leg, None, self.now + self._t.drive_timeout_sec
+            return leg, None, self.now + self._t.drive_timeout_sec, self.now
         scale = self.cfg.ramp.scale_near  # the lowest scale the governor moves at
         self._base_back_budget = cc.base_back_budget(
             self.base, tuple(route), sim.GATE_SPEED_MPS * scale, sim.GATE_YAW_RATE_RPS * scale)
@@ -466,7 +469,9 @@ class ContractEpisode(sim.KinematicEpisode):
         timing = self._t if still is None else dataclasses.replace(
             self._t, leg_start_still_sec=still)
         legs = [sim.ScriptedLeg(via, timing, cc.RETREAT_TOLERANCES) for via in route]
-        return leg, legs, self.now + self._t.drive_timeout_sec
+        dwell = self._w.base_back_dwell_sec
+        self._base_back_budget += dwell
+        return leg, legs, self.now + self._t.drive_timeout_sec + dwell, self.now + dwell
 
     def _request(self) -> None:
         """Count a request and fix its HAND_BACK: the latency's class, the slide's length."""
@@ -513,10 +518,14 @@ class ContractEpisode(sim.KinematicEpisode):
 
     def _advance_base(self, run) -> tuple[Optional[bool], bool, bool]:
         """One tick of BASE_BACK: (complete or None when it failed, hard stop, route found)."""
-        _, legs, deadline = run
+        _, legs, deadline, dwell_end = run
         if legs is None:
             self._stand(self._t.tick_sec)
             return False, False, False
+        if self.now < dwell_end - TIME_EPS_SEC:  # the bracket's dwell: the base stands
+            self._speed = self._yaw_rate = 0.0
+            self._stand(self._t.tick_sec)
+            return False, False, True
         while legs and legs[0].arrived(self.base):
             legs.pop(0)
         if not legs:

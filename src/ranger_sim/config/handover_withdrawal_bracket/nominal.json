@@ -1,0 +1,10 @@
+{
+  "advance_rate_mps": 0.1083,
+  "base_back_still_sec": 0.3299,
+  "carry_per_progress_sec": 0.8956,
+  "carry_sec": 2.085,
+  "hand_back_base_m": 0.0597,
+  "hand_back_settle_sec": 0.1572,
+  "latency_moving_sec": 0.6473,
+  "latency_still_sec": 0.4287
+}

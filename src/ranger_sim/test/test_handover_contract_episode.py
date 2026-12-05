@@ -335,6 +335,38 @@ def test_carry_grows_with_the_reach_done_at_the_request():
     assert ce.WithdrawalTiming(**FITTED).carry(1.0) == 2.5  # off by default
 
 
+def _first_withdrawal(withdrawal):
+    script = ce.parse_script(json.dumps([
+        {"field": "valid", "value": True, "clock": "delivery", "from": 0.0},
+        {"field": "valid", "value": False, "clock": "delivery", "from": 1.0}]))
+    episode = ce.ContractEpisode(_spec(0.0), CFG, RULE_2, contract=cc.Contract("P-M"),
+                                 withdrawal=withdrawal, script=script)
+    ce.play(episode)
+    return episode.withdrawals[0]
+
+
+@pytest.mark.parametrize("dwell", [0.5, 3.5])
+def test_a_base_back_dwell_stands_that_long_first_and_still_returns(dwell):
+    # 3.5 s is beyond BASE_BACK's margin of 3.0 s: the dwell extends the leg's budget.
+    plain = _first_withdrawal(ce.WithdrawalTiming(**FITTED))
+    dwelt = _first_withdrawal(ce.WithdrawalTiming(**FITTED, base_back_dwell_sec=dwell))
+
+    assert dwelt["ended"] == plain["ended"] == "returned"
+    assert (dwelt["legs_sec"][cc.BASE_BACK] - plain["legs_sec"][cc.BASE_BACK]
+            == pytest.approx(dwell, abs=sim.SimTiming().tick_sec))
+    for leg in (cc.HAND_BACK, cc.CARRY):
+        assert dwelt["legs_sec"][leg] == pytest.approx(plain["legs_sec"][leg])
+    assert dwelt["c_min_m"] == pytest.approx(plain["c_min_m"])
+
+
+def test_the_dwell_is_off_by_default_and_checked():
+    assert ce.withdrawal_from_values(FITTED).base_back_dwell_sec == 0.0
+    assert ce.withdrawal_from_values({**FITTED, "base_back_dwell_sec": 2.8}
+                                     ).base_back_dwell_sec == 2.8
+    with pytest.raises(ValueError, match="base_back_dwell_sec must not be negative"):
+        ce.withdrawal_from_values({**FITTED, "base_back_dwell_sec": -0.1})
+
+
 def test_the_corrections_are_optional_in_a_fitted_file():
     corrected = {**FITTED, "carry_per_progress_sec": -0.2, "hand_back_base_m": 0.06,
                  "base_back_still_sec": 0.3}
