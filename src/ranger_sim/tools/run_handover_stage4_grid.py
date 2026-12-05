@@ -18,10 +18,10 @@ run directory with rows but no run.json is refused, to be deleted by hand and re
 --deciders selects a part (rule2, rules, stage1, stage1b_seed3, ...); --only passes episode
 indices through (the dry run on set B); --list prints the runs and plays nothing. C,
 C_turn and C's held-out sets need --open-confirmation, as in the batch tool.
---confirmation FAMILY M_PARK replaces the grid with R021's 14 runs for the frozen method:
-rule version 2 as it is, rule versions 2 to 4 under P-A at M_PARK, and the family's five
-seeds under P0 at 0 and P-A at M_PARK. Reads and writes files only: it opens no ROS topic
-and commands nothing. Simulation results only.
+--confirmation FAMILY M_PARK replaces the grid with R021's 15 runs for the frozen method:
+rule version 2 as it is and under P0, rule versions 2 to 4 under P-A at M_PARK, and the
+family's five seeds under P0 at 0 and P-A at M_PARK. Reads and writes files only: it
+opens no ROS topic and commands nothing. Simulation results only.
 """
 
 import argparse
@@ -122,17 +122,17 @@ def grid(weights_root: Path, deciders: Optional[list[str]] = None) -> list[Run]:
 
 def confirmation_runs(family: str, m_park: float, weights_root: Path) -> list[Run]:
     """
-    R021's 14 runs on one confirmation set for the frozen method (`family`, P-A, `m_park`).
+    R021's 15 runs on one confirmation set for the frozen method (`family`, P-A, `m_park`).
 
-    Rule version 2 as it is; rule versions 2 to 4 under the method's contract; the
-    family's five seeds under P0 at 0 and under P-A at `m_park`. ValueError for a family or
-    margin outside the grid's.
+    Rule version 2 as it is and under P0 (the reference of P0's family pass rule, A3);
+    rule versions 2 to 4 under the method's contract; the family's five seeds under P0 at
+    0 and under P-A at `m_park`. ValueError for a family or margin outside the grid's.
     """
     if family not in FAMILIES:
         raise ValueError(f"unknown family '{family}': one of {list(FAMILIES)}")
     if m_park not in MARGINS:
         raise ValueError(f"m_park must be one of {list(MARGINS)}, got {m_park}")
-    runs = [Run("rule2", "rule2", "off", 0.0, None)]
+    runs = [Run("rule2", "rule2", "off", 0.0, None), Run("rule2", "rule2", "P0", 0.0, None)]
     runs += [Run(rule, rule, "P-A", m_park, None) for rule in RULES]
     for label in (f"{family}_seed{k}" for k in SEEDS):
         decider = _decider(label, weights_root)
@@ -168,13 +168,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--only", type=int, nargs="*", default=None)
     parser.add_argument("--open-confirmation", action="store_true")
     parser.add_argument("--confirmation", nargs=2, metavar=("FAMILY", "M_PARK"), default=None,
-                        help="R021's 14 runs for the frozen method instead of the grid")
+                        help="R021's 15 runs for the frozen method instead of the grid")
     parser.add_argument("--list", action="store_true", help="print the runs, play nothing")
     return parser
 
 
 def runs_of(args: argparse.Namespace) -> list[Run]:
-    """The runs `args` asks for: R021's 14 (--confirmation) or the grid (--deciders)."""
+    """The runs `args` asks for: R021's 15 (--confirmation) or the grid (--deciders)."""
     weights_root = args.weights_root.expanduser()
     try:
         if args.confirmation is not None:

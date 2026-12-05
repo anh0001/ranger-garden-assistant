@@ -493,6 +493,7 @@ def test_robust_agrees_with_stage_2s_reading_by_stage_1s_verdict(tmp_path, kw):
 
 def test_the_confirmation_reads_claim_1_a1_a3_and_robust(tmp_path):
     _rule2(tmp_path)
+    _rule2(tmp_path, "P0")  # R021's run of rule version 2 under P0, P0's reference
     _rules_under(tmp_path)
     _family(tmp_path, "stage1", "P-A", 0.03, violating=0)
     _family(tmp_path, "stage1", "P0", 0.0, violating=3)
@@ -502,8 +503,9 @@ def test_the_confirmation_reads_claim_1_a1_a3_and_robust(tmp_path):
     assert reading["method"] == {"policy_family": "stage1", "mechanism": "P-A", "m_park": 0.03}
     assert reading["claim_1"]["passes"]
     assert all(r["holds"] for r in reading["a1"].values())
-    assert reading["a3"] == {"p0_passes": False, "p0_reason": "no rule version 2 run under "
-                             "the same contract", "p0_mean_violations": 3.0,
+    # P0 fails on its own numbers (3 violation episodes against rule version 2's 1), not
+    # for a missing reference
+    assert reading["a3"] == {"p0_passes": False, "p0_reason": "", "p0_mean_violations": 3.0,
                              "p_a_mean_violations": 0.0, "rule2_violations": 1}
     assert reading["robust"]["robust"]
 
@@ -529,3 +531,15 @@ def test_main_refuses_a_method_margin_outside_the_grid(tmp_path, margin):
     with pytest.raises(SystemExit, match="m_park must be"):
         st4.main(["--runs", str(tmp_path), "--set", "D", "--method", "stage1", margin,
                   "--out", str(tmp_path / "t.md"), "--selection", str(tmp_path / "s.json")])
+
+
+def test_a3_without_rule_2_under_p0_names_the_missing_reference(tmp_path):
+    _rule2(tmp_path)
+    _rules_under(tmp_path)
+    _family(tmp_path, "stage1", "P-A", 0.03)
+    _family(tmp_path, "stage1", "P0", 0.0)
+
+    a3 = st4.confirmation(_runs(tmp_path), "stage1", 0.03)["a3"]
+
+    assert not a3["p0_passes"]
+    assert a3["p0_reason"] == "no rule version 2 run under the same contract"

@@ -188,13 +188,14 @@ def test_cs_held_out_sets_need_the_confirmation_flag_too(tmp_path, never_play, n
         grid.main(["--set", name, "--root", str(tmp_path), "--confirmation", "stage1", "0.03"])
 
 
-def test_the_confirmation_is_r021s_fourteen_runs(tmp_path):
+def test_the_confirmation_is_r021s_fifteen_runs(tmp_path):
     runs = grid.confirmation_runs("stage1b", 0.03, tmp_path)
 
-    assert len(runs) == 14
-    assert [r.name for r in runs[:4]] == [
-        "rule2/off", "rule2/P-A_m0.03", "rule3/P-A_m0.03", "rule4/P-A_m0.03"]
-    seeds = runs[4:]
+    assert len(runs) == 15
+    assert [r.name for r in runs[:5]] == [
+        "rule2/off", "rule2/P0_m0.00", "rule2/P-A_m0.03", "rule3/P-A_m0.03",
+        "rule4/P-A_m0.03"]
+    seeds = runs[5:]
     assert [r.name for r in seeds[:2]] == ["stage1b_seed0/P0_m0.00", "stage1b_seed0/P-A_m0.03"]
     assert {r.label for r in seeds} == {f"stage1b_seed{k}" for k in range(5)}
     assert {(r.mechanism, r.m_park) for r in seeds} == {("P0", 0.0), ("P-A", 0.03)}
@@ -211,12 +212,12 @@ def test_a_confirmation_outside_the_grid_is_refused(tmp_path, never_play, family
                    str(margin)])
 
 
-def test_the_confirmation_plays_its_fourteen_runs_with_the_flag(tmp_path, recorder):
+def test_the_confirmation_plays_its_fifteen_runs_with_the_flag(tmp_path, recorder):
     # recorder: the batch tool's main is replaced, so C is not played here.
     assert grid.main(["--set", "C_fast", "--root", str(tmp_path), "--confirmation", "stage1",
                       "0", "--open-confirmation", "--jobs", "4"]) == 0
 
-    assert len(recorder) == 14
+    assert len(recorder) == 15
     assert all("--open-confirmation" in argv and "--withdrawal" not in argv
                for argv in recorder)
     assert all(argv[argv.index("--set") + 1] == "C_fast" for argv in recorder)
