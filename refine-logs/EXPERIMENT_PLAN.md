@@ -831,6 +831,54 @@ episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
     - **What comes next is the user's decision.** No further check of this model is
       proposed here.
 
+37. **Diagnosis after R011b (2026-12-05, the user's "ok jalankan sesuai saran"; read-only,
+    no episode run or played).** The `calib` records are development data from now on; no
+    refit, and no third check is proposed.
+    - **The slide's cap works; the long slides are the reach's.** In all 12 early runs
+      (G0b, the repetition, `calib`; request 0.95 to 1.00 s after the delivery answer),
+      HAND_BACK minus the latency minus the slide time predicted from the driver's capped
+      distance is -0.29 to +0.19 s. The tool had advanced 0.136 to 0.154 m in the three
+      runs facing 30 with the left hand (conditions 8 and 9: the two misses and the
+      repetition that held), 0.094 to 0.119 m in the other nine; the model assumes
+      0.108 m. The base moved 0.000 to 0.019 m before the request in all 12: the faster
+      advance is the arm's. Not a driver bug: a limit of the constant-rate assumption,
+      by geometry.
+    - **The rest of the miss is BASE_BACK.** After an early request Gazebo's base travels
+      0.000 to 0.013 m in BASE_BACK, taking 0.00 to 1.42 s; the model takes 0 s. Cell 3 of
+      `calib` (miss 2.17 s): HAND_BACK +1.11 s, BASE_BACK +0.94 s, CARRY +0.12 s.
+    - **Two statements made to the user on 2026-12-04/05 were wrong and are corrected.**
+      (1) "`m_park` 0.03 does not cover the 0.044 m": `m_park` guards the predicted park
+      pose (`handover_commitment.py`), and 0.044 m was measured at a middle request,
+      before the park pose; at the late cells the model stood farther by at most
+      0.010 m. (2) "The margin rule takes the measured kinematic-Gazebo difference, so
+      margins 0 and 0.03 drop": `dc_G0_max` is the clearance lost in a withdrawal,
+      measured in Gazebo alone (`G0_PRESTATED.md`). G0b's judge printed
+      `dc_G0b_max = 0.0067 m` (D1's run 2: 0.0045 m); the largest over all 36 Gazebo
+      withdrawals is 0.009 m. By the rule as drafted (`m_park >= dc_G0_max + 0.02` for a
+      mechanism containing the monitor; admission alone keeps all three margins), margin
+      0 is ineligible under P-M and P-AM and 0.03 and 0.07 stay, 0.03 by 1 to 3 mm. R011b
+      does not change this. Which value applies after G0 and G0b both failed is R014's
+      to state (open item 8).
+    - **Where the traced violations are.** The 37 violating ticks of Stage 3's 13 traced
+      rows that are in the reach fall at 0.78 to 1.00 of the reach's duration (most at
+      0.84 or later; the other 4 are in the RETREAT of episode 89). Duration, not
+      distance: it includes the holds at the stop distance. Near the park pose, not
+      where the 0.044 m was seen (the middle requests sat at about 0.2 to 0.3 of the
+      kinematic reach). The claim "every kinematic violation
+      count of Stages 1 to 3 carries the 0.044 m" is not supported. What the
+      kinematic-Gazebo clearance difference is between a middle request and the park pose
+      is not measured.
+    - **For the perturbation proposed in discussion:** a uniform 0.044 m shift does not
+      fit these phases; any perturbation or bracket of the model belongs in the
+      pre-stated amendment the user decides on, written before D is opened. A bracket
+      has to carry both measured components of the timing error: the early advance (up
+      to 0.154 m in 1 s against 0.108 m) and the early BASE_BACK (up to 1.42 s for at
+      most 0.013 m), and the other side (cell 7: the model's BASE_BACK 1.2 s longer).
+      Whether it can move C1 depends on how often an episode holds a withdrawal: the
+      paired delivery threshold is 2.0 s, the per-withdrawal error up to 2.6 s. The dry
+      run on the 13 traced rows proposed on 2026-12-05 was not run: replaying them under
+      the contract is R012, blocked on open item 1 (which weights).
+
 ## Final Checklist
 
 - [x] Main paper tables are covered (Tables 1 to 5)
