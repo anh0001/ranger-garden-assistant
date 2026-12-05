@@ -456,3 +456,41 @@ user's choice, "Opsi A").** It is not tested in Gazebo: G0 keeps its acceptance 
 (`d_stop` + 0.02 m) for its scripted withdrawals, none of which starts inside the band, and
 no transfer claim (C2) covers that case. The limit is to be stated wherever the withdrawal's
 results are reported: this near-person behaviour has only run in the kinematic simulator.
+
+**2026-12-05, Claim 1 narrowed after the kinematic withdrawal's calibration failed twice (the
+user's decision, "ok saya pilih C+D").** R011 and R011b did not pass (plan items 34 and 36).
+The R011b note, written and checksummed before its check, says that the kinematic claims about
+the withdrawal then stay stopped until the model is corrected and that Stage 4's withdrawal
+results are Gazebo's. That consequence is applied as written. What changes is the scope of
+Claim 1; no criterion, threshold or set is relaxed.
+
+- Claim 1 [kin] is claimed only for the mechanisms without the monitor, P0 and P-A. Checked in
+  the code on 2026-12-05: the monitor is on for P-M and P-AM only (`ContractSettings.monitor`),
+  and without it the kinematic episode never enters the withdrawal model
+  (`ContractEpisode._deliver` returns the plain delivery; the withdrawal timing is reached only
+  through the monitor). The limit that goes with it: the park pose model's error against
+  Gazebo (the model nearer the person by up to 0.069 m, farther by up to 0.010 m at the park
+  pose); between a middle request and the park pose the kinematic clearance is not measured
+  against Gazebo (0.044 m in the model's favour was seen at a middle request).
+- P-M and P-AM still run on set D, to select only, with the withdrawal's timing bracketed: the
+  nominal model and the errors measured in Gazebo (the early advance up to 0.154 m in the first
+  second, of which the slide's part is bounded by the driver's 0.15 m cap; the early BASE_BACK
+  up to 1.42 s, a sample maximum; and the other side, the model 1.2 s longer). Their kinematic
+  numbers are not claims.
+- Every claim about the monitor and the withdrawal comes from Gazebo (M7). M7 is not read as a
+  confirmation of Claim 1 [kin].
+- The cost, stated now: in Stage 3's traced rows 7 of 13 are a person who turns after the
+  reach began. Admission cannot see such a turn, so Claim 1 as narrowed may not answer the
+  anchored bottleneck; that answer can only come from Gazebo.
+
+Touched and not settled by this amendment (to be stated with the user in R014 before D, R021
+before C and C_turn, R026 before M7): Block 2's attribution of the effect to the monitor (no
+kinematic claim, and M7 has no P-A against P-M isolation); Block 3's smallest-mechanism rule
+where it compares P-A with P-M; anti-claim A1 under a monitor mechanism; Claim 2's "the same
+holds" and Block 4's "at least half of the [kin] difference", which refer to a kinematic number
+that is no longer a claim for a monitor mechanism; the P-M and P-AM columns of the runs on C
+and C_turn (description only); the amendment of 2026-12-03 ("Opsi A": a withdrawal that starts
+inside the margin band is a kinematic claim only and is not tested in Gazebo), under which that
+case is now claimed nowhere; and what a candidate that passes under the nominal model but not
+under the bracket means for selection on D (the author's reading: not selectable; the user has
+not decided it).

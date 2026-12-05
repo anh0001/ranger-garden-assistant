@@ -27,6 +27,10 @@ real robot, no safety claim, no claim about measured human comfort. Nothing belo
 
 No supporting claim. No third claim.
 
+**Amended 2026-12-05** (the user's decision, `FINAL_PROPOSAL.md` Amendments; item 38): C1 [kin]
+is claimed only for P0 and P-A; claims about the monitor and the withdrawal come from Gazebo
+(M7). The rows above are left as written.
+
 ## Paper Storyline
 
 - **Main paper must prove:** C1 on C and C_turn (B1); the attribution of the effect to
@@ -878,6 +882,22 @@ episodes), under off, P-M and P-AM at m_park 0.03 (`stop_distance` is 0.15 m).
       paired delivery threshold is 2.0 s, the per-withdrawal error up to 2.6 s. The dry
       run on the 13 traced rows proposed on 2026-12-05 was not run: replaying them under
       the contract is R012, blocked on open item 1 (which weights).
+
+38. **C1 narrowed (2026-12-05, the user's "ok saya pilih C+D", after a round-table).** The
+    amendment is in `FINAL_PROPOSAL.md` (Amendments, 2026-12-05) and is not repeated here. In
+    short: R011b's pre-stated consequence applies as written; C1 [kin] only for P0 and P-A,
+    with the park error as a stated limit; P-M and P-AM run on D to select only, bracketed;
+    monitor and withdrawal claims from M7 alone. Verified in the code before writing it: P0 and
+    P-A never enter the kinematic withdrawal model.
+    - **Open, for the user, tightest first** (the author's plain reading in brackets):
+      (1) what C and C_turn are opened for, once [the four mechanism conditions as planned,
+      with C1 judged for the P0/P-A method and the P-M/P-AM columns reported as description];
+      (2) whether a monitor candidate chosen on D goes to M7 beside the P-A method or instead
+      of it, M7 being built for one `selected_method` with 24 turn episodes per decider
+      [beside it, if M7 is to carry the monitor claim; its size then has to be restated in
+      R026]; (3) "Opsi A" of 2026-12-03, now claimed nowhere [kept as a stated limit];
+      (4) open item 1, which weights, still blocking R012 and the traced-row dry run.
+    - Nothing was run. D stays closed until R014 is pre-stated and checksummed.
 
 ## Final Checklist
 
