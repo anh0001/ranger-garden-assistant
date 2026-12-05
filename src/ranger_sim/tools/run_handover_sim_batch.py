@@ -23,6 +23,9 @@ Sets:
             exogenous turn. D (500) is for development; C and C_turn (1000 each) are
             the confirmation sets, opened once after the selected method is frozen:
             they are refused without --open-confirmation
+  C_fast, C_slow, C_slow_limit, C_old_trigger  handover_turn_sets.HELD_OUT_SETS:
+            C with Stage 2's delay bands, or with the turn on its old trigger
+            (R021's held-out sets); confirmation sets, refused as C is
 Deciders (--decisions): rule1 (handover_core.RuleDecisions), rule2
   (handover_rules_v2.RuleDecisionsV2), rule3, rule4 (handover_rules_v3.py),
   policy:<policy.npz> (handover_policy.PolicyDecisions; the row's policy column is
@@ -96,7 +99,7 @@ SET_A, SET_A_STRESS, SET_A_REPETITIONS = "A", "A_stress", (0, 1, 2)
 # [0.5, 4.0] s; B_slow_limit reaches the patience limits (a take needs about the delay
 # plus 1.3 s, under take_timeout_sec 10 s).
 HELD_OUT_DELAYS = {"B_fast": (0.0, 0.4), "B_slow": (4.5, 6.5), "B_slow_limit": (6.0, 8.0)}
-SETS = ("baseline", SET_A, SET_A_STRESS, "B", *HELD_OUT_DELAYS, *turn_sets.TURN_SETS)
+SETS = ("baseline", SET_A, SET_A_STRESS, "B", *HELD_OUT_DELAYS, *turn_sets.ALL_SETS)
 commitment = contract_sim.cc
 NO_CONTRACT = commitment.Contract()
 POLICY_RULE_VERSION = 2  # a policy keeps version 2's speed scale and route
@@ -232,7 +235,8 @@ def select_specs(set_name: str, decider: str, repetitions: Optional[list[int]] =
     """
     Return the specs of a set for `decider`'s rows (`label`: a policy's row name).
 
-    D, C, C_turn: handover_turn_sets.turn_set(). `contract` goes into every row.
+    D, C, C_turn and C's held-out sets: handover_turn_sets.turn_set(). `contract`
+    goes into every row.
 
     baseline: the 34 conditions per repetition (default [0]); A: the 34
     conditions x repetitions 0, 1, 2 with the flag that agrees with the hand
@@ -254,7 +258,7 @@ def select_specs(set_name: str, decider: str, repetitions: Optional[list[int]] =
     elif set_name in HELD_OUT_DELAYS:
         specs = [with_delay(spec, HELD_OUT_DELAYS[set_name], set_name)
                  for spec in envs.test_set_b()]
-    elif set_name in turn_sets.TURN_SETS:
+    elif set_name in turn_sets.ALL_SETS:
         specs = turn_sets.turn_set(set_name)
     else:
         raise ValueError(f"unknown set '{set_name}': one of {list(SETS)}")
@@ -398,14 +402,15 @@ def withdrawal_of(args: argparse.Namespace, contract) -> tuple:
     Return (WithdrawalTiming or None, run.json's withdrawal entry or None).
 
     ValueError: a file without a mechanism that has the monitor, the monitor on
-    D, C or C_turn without a file (the placeholder is never played there), and an
+    a turn set (D, C, C_turn, C's held-out sets) without a file (the placeholder is
+    never played there), and an
     unreadable file or one with an unknown, missing or bad value.
     """
     path = args.withdrawal
     if path is not None and not contract.monitor:
         raise ValueError("--withdrawal is the monitor's: give --mechanism P-M or P-AM")
     if path is None:
-        if contract.monitor and args.set in turn_sets.TURN_SETS:
+        if contract.monitor and args.set in turn_sets.ALL_SETS:
             raise ValueError(f"--mechanism {args.mechanism} on set {args.set} needs "
                              f"--withdrawal (the placeholder timing is not played there)")
         return None, None

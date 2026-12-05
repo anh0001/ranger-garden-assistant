@@ -399,3 +399,133 @@ def test_main_refuses_a_set_without_runs(tmp_path):
     with pytest.raises(SystemExit, match="no run of set D"):
         st4.main(["--runs", str(tmp_path / "runs"), "--set", "D",
                   "--out", str(tmp_path / "t.md"), "--selection", str(tmp_path / "s.json")])
+
+
+# ---- the confirmation's readings (R021) -------------------------------------------------
+
+METHOD = ("P-A", 0.03, None)
+
+
+def _rules_under(root, contract=METHOD, primaries=(10.0, 10.0, 10.0)):
+    for rule, primary in zip(st4.A1_RULES, primaries):
+        if primary is not None:
+            _write(root, rule, contract[0], contract[1], contract[2], _rows(primary=primary))
+
+
+def test_a1_holds_against_every_rule_version_under_the_same_contract(tmp_path):
+    _rules_under(tmp_path)
+    _family(tmp_path, "stage1", "P-A", 0.03)
+
+    a1 = st4.a1_rule(_runs(tmp_path), "stage1", METHOD)
+
+    assert list(a1) == ["rule2", "rule3", "rule4"]
+    assert all(r["holds"] and r["quorum"] == 5 for r in a1.values())
+    assert a1["rule3"]["mean"] == pytest.approx(-3.0)
+
+
+def test_a1_fails_against_a_rule_as_good_under_the_contract_or_without_its_run(tmp_path):
+    _rules_under(tmp_path, primaries=(10.0, 8.0, None))
+    _family(tmp_path, "stage1", "P-A", 0.03)
+
+    a1 = st4.a1_rule(_runs(tmp_path), "stage1", METHOD)
+
+    assert a1["rule2"]["holds"]
+    assert not a1["rule3"]["holds"] and a1["rule3"]["mean"] == pytest.approx(-1.0)
+    assert not a1["rule4"]["holds"] and a1["rule4"]["seeds"] == [None] * 5
+
+
+@pytest.mark.parametrize("kw, failing", [
+    ({}, set()),
+    ({"gains": (3.0, 3.0, 3.0, 0.0, 0.0)}, {"rule 1"}),
+    ({"failures": 3}, {"rule 2"}),
+    ({"stopped": 1}, {"rule 3"}),
+])
+def test_robust_is_stage_1bs_three_rules_against_rule_2_as_it_is(tmp_path, kw, failing):
+    _rule2(tmp_path)
+    _family(tmp_path, "stage1", "P-A", 0.03, **kw)  # no rule version 2 under the contract
+
+    robust = st4.robust_rule(_runs(tmp_path), "stage1", METHOD)
+
+    assert {n for n, r in robust["rules"].items() if not r["holds"]} == failing
+    assert robust["robust"] is (not failing) and robust["reason"] == ""
+
+
+def test_robust_without_rule_2_as_it_is_or_a_seed_is_not_robust(tmp_path):
+    _family(tmp_path, "stage1", "P-A", 0.03)
+    assert st4.robust_rule(_runs(tmp_path), "stage1", METHOD)["reason"] == (
+        "no rule version 2 run as it is")
+    _rule2(tmp_path)
+    for directory in tmp_path.glob("stage1_seed4_*"):
+        for path in directory.iterdir():
+            path.unlink()
+        directory.rmdir()
+
+    robust = st4.robust_rule(_runs(tmp_path), "stage1", METHOD)
+
+    assert not robust["robust"] and robust["reason"] == "4 of 5 seeds"
+
+
+@pytest.mark.parametrize("kw", [{}, {"gains": (3.0, 3.0, 3.0, 0.0, 0.0)},
+                                {"gains": (3.0, 3.0, 3.0, 3.0, 0.0)}, {"failures": 3},
+                                {"failures": 2}, {"stopped": 1}])
+def test_robust_agrees_with_stage_2s_reading_by_stage_1s_verdict(tmp_path, kw):
+    analyze = _load("analyze_handover_results", PKG / "tools" / "analyze_handover_results.py")
+    stage1 = st4.stage1
+    stage2 = _load("handover_stage2_tables", PKG / "tools" / "handover_stage2_tables.py")
+    _rule2(tmp_path)
+    _family(tmp_path, "stage1", "P-A", 0.03, **kw)
+    runs = _runs(tmp_path)
+    rows = []
+    for key, run_rows in runs.items():  # Stage 1's rows: the decider in policy/rule_version
+        rule = key.family is None
+        rows += [{**r, "backend": "kinematic", "policy": "" if rule else key.decider,
+                  "rule_version": "2", "offer_bearing_deg": ""} for r in run_rows]
+    proto = stage1.Protocol("stage1b", analyze.LOCKED_1B, analyze.PRIMARY_1B_METRIC, ("D",),
+                            True, True)
+    stage = stage1.Stage1(rows, analyze, None, proto)
+    verdict = stage.verdict("rule2", "stage1")
+
+    expected = stage2.rule_results(verdict.lines[0])
+
+    robust = st4.robust_rule(runs, "stage1", METHOD)
+    assert tuple(robust["rules"][n]["holds"] for n in ("rule 1", "rule 2", "rule 3")) == expected
+
+
+def test_the_confirmation_reads_claim_1_a1_a3_and_robust(tmp_path):
+    _rule2(tmp_path)
+    _rules_under(tmp_path)
+    _family(tmp_path, "stage1", "P-A", 0.03, violating=0)
+    _family(tmp_path, "stage1", "P0", 0.0, violating=3)
+
+    reading = st4.confirmation(_runs(tmp_path), "stage1", 0.03)
+
+    assert reading["method"] == {"policy_family": "stage1", "mechanism": "P-A", "m_park": 0.03}
+    assert reading["claim_1"]["passes"]
+    assert all(r["holds"] for r in reading["a1"].values())
+    assert reading["a3"] == {"p0_passes": False, "p0_reason": "no rule version 2 run under "
+                             "the same contract", "p0_mean_violations": 3.0,
+                             "p_a_mean_violations": 0.0, "rule2_violations": 1}
+    assert reading["robust"]["robust"]
+
+
+def test_main_with_the_method_writes_the_confirmation_readings(tmp_path):
+    _rule2(tmp_path / "runs")
+    _rules_under(tmp_path / "runs")
+    _family(tmp_path / "runs", "stage1", "P-A", 0.03)
+
+    assert st4.main(["--runs", str(tmp_path / "runs"), "--set", "D", "--method", "stage1",
+                     "0.03", "--out", str(tmp_path / "t.md"),
+                     "--selection", str(tmp_path / "s.json")]) == 0
+
+    record = json.loads((tmp_path / "s.json").read_text())
+    assert record["confirmation"]["robust"]["robust"]
+    text = (tmp_path / "t.md").read_text()
+    assert "## Confirmation readings (R021)" in text
+    assert "A1 against rule4 under the same contract: mean -3 s" in text
+
+
+@pytest.mark.parametrize("margin", ["0.05", "x"])
+def test_main_refuses_a_method_margin_outside_the_grid(tmp_path, margin):
+    with pytest.raises(SystemExit, match="m_park must be"):
+        st4.main(["--runs", str(tmp_path), "--set", "D", "--method", "stage1", margin,
+                  "--out", str(tmp_path / "t.md"), "--selection", str(tmp_path / "s.json")])

@@ -47,6 +47,15 @@ claim. dc_G0_max is 0.009 m (R014); the candidate under G0's own 0.0195 m is rep
 beside it and selects nothing. A run is keyed on its label, or for a rule on its decider's
 name; a run whose rows lack a column read here, or whose row count is not run.json's, is
 refused. Reads files only.
+
+--method FAMILY M_PARK (a confirmation set, R021): the frozen method's readings beside
+the tables. Claim 1: the family pass rule under P-A at M_PARK. A1: the family's paired
+primary against rule versions 2 to 4 under the same contract, each at most -2.0 s for the
+mean over the five seeds and at least four of them. A3: P0 beside P-A (the family pass
+rule of each, mean violation episodes against rule version 2's as it is). Robust: Stage
+2's reading, Stage 1b's three rules against rule version 2 as it is (the paired primary,
+success on feasible, `stopped` episodes), each for the mean and all seeds but at most one;
+a test checks it against handover_stage1_tables' verdict.
 """
 
 import argparse
@@ -402,6 +411,97 @@ def select(runs: dict) -> dict:
     return record
 
 
+# ---- the confirmation's readings (R021: C, C_turn and C's held-out sets) ---------------
+
+
+A1_RULES = ("rule2", "rule3", "rule4")
+ROBUST_RULES = {"rule 1": PRIMARY_PLAIN, "rule 2": SUCCESS, "rule 3": STOPPED}
+
+
+def a1_rule(runs: dict, family: str, contract: tuple) -> dict:
+    """
+    Block 2's A1: the family's paired primary against each rule version under `contract`.
+
+    {rule: {"seeds", "mean", "quorum", "holds"}}: holds when the mean over the five seeds and
+    at least four of them are at most -2.0 s. A seed without the run, without a pair, or
+    whose episode count differs from the rule's fails; a rule without the run fails.
+    """
+    out = {}
+    for rule in A1_RULES:
+        theirs = runs.get(Key(rule, *contract))
+        values = []
+        for seed in range(SEEDS):
+            rows = runs.get(Key(f"{family}{SEED_MARK}{seed}", *contract))
+            comparable = rows is not None and theirs is not None and len(rows) == len(theirs)
+            values.append(paired_primary(rows, theirs) if comparable else None)
+        mean = _mean(values) if None not in values else None
+        count = sum(v is not None and v <= -PRIMARY_THRESHOLD_SEC for v in values)
+        out[rule] = {"seeds": values, "mean": mean, "quorum": count,
+                     "holds": (mean is not None and mean <= -PRIMARY_THRESHOLD_SEC
+                               and count >= QUORUM)}
+    return out
+
+
+def robust_rule(runs: dict, family: str, contract: tuple) -> dict:
+    """
+    Stage 2's "robust" on one set: Stage 1b's three rules against rule version 2 as it is.
+
+    Rule 1 the paired primary at most -2.0 s, rule 2 success on feasible at most 0.10
+    below, rule 3 `stopped` episodes not above; each for the mean over the seeds and for
+    all seeds but at most one (4 of 5). They are the family pass rule's criteria of the
+    same names, with rule version 2 as it is as the only reference.
+    """
+    plain = reference(runs, PLAIN_CONTRACT)
+    seeds = {}
+    if plain is not None:
+        for seed in range(SEEDS):
+            rows = runs.get(Key(f"{family}{SEED_MARK}{seed}", *contract))
+            if rows is not None:
+                seeds[seed] = seed_values(rows, plain, plain)
+    rules = {}
+    for number, name in ROBUST_RULES.items():
+        values = [seeds[s][name][0] for s in seeds]
+        complete = len(values) == SEEDS and None not in values
+        mean = _mean(values) if complete else None
+        count = sum(seeds[s][name][1] for s in seeds)
+        rules[number] = {"criterion": name, "mean": mean, "quorum": count,
+                         "holds": complete and _holds(name, mean, plain) and count >= QUORUM}
+    reason = ("no rule version 2 run as it is" if plain is None
+              else "" if len(seeds) == SEEDS else f"{len(seeds)} of {SEEDS} seeds")
+    return {"rules": rules, "robust": not reason and all(r["holds"] for r in rules.values()),
+            "reason": reason}
+
+
+def confirmation(runs: dict, family: str, m_park: float) -> dict:
+    """
+    The readings of one confirmation set for the frozen method (`family`, P-A, `m_park`).
+
+    claim_1: the family pass rule under P-A at `m_park`; a1: A1 under the same contract;
+    a3: P0 at 0 beside P-A (the family pass rule of each, and violation episodes against
+    rule version 2's as it is); robust: Stage 2's reading of P-A at `m_park`.
+    """
+    method = (P_A, m_park, None)
+    plain = reference(runs, PLAIN_CONTRACT)
+
+    def mean_violations(contract: tuple) -> Optional[float]:
+        rows = [runs.get(Key(f"{family}{SEED_MARK}{s}", *contract)) for s in range(SEEDS)]
+        return None if None in rows else _mean(violations(r) for r in rows)
+    claim = family_rule(runs, family, method)
+    p0 = family_rule(runs, family, (P0, 0.0, None))
+    return {
+        "method": {"policy_family": family, "mechanism": P_A, "m_park": m_park},
+        "claim_1": {"passes": claim.passes, "reason": claim.reason,
+                    "means": {c: claim.means[c][0] for c in CRITERIA},
+                    "quorum": claim.quorum},
+        "a1": a1_rule(runs, family, method),
+        "a3": {"p0_passes": p0.passes, "p0_reason": p0.reason,
+               "p0_mean_violations": mean_violations((P0, 0.0, None)),
+               "p_a_mean_violations": mean_violations(method),
+               "rule2_violations": None if plain is None else violations(plain)},
+        "robust": robust_rule(runs, family, method),
+    }
+
+
 # ---- the report -------------------------------------------------------------------------
 
 
@@ -472,9 +572,41 @@ def family_table(runs: dict) -> list[str]:
     return lines + [""]
 
 
-def render(runs: dict, set_name: str) -> tuple[str, dict]:
-    """Return the report and the selection record."""
+def confirmation_section(reading: dict) -> list[str]:
+    """The confirmation's readings of one set, as text."""
+    method, claim, robust = reading["method"], reading["claim_1"], reading["robust"]
+    lines = ["## Confirmation readings (R021)", "",
+             f"The frozen method: {method['policy_family']} under P-A at m_park "
+             f"{method['m_park']:g}.", "",
+             f"- Claim 1, the family pass rule: {'passes' if claim['passes'] else 'fails'}"
+             f"{' (' + claim['reason'] + ')' if claim['reason'] else ''}; "
+             + "; ".join(f"{c} {_fmt(claim['means'][c])} ({claim['quorum'][c]}/5)"
+                         for c in CRITERIA) + "."]
+    for rule, a1 in reading["a1"].items():
+        seeds = ", ".join(_fmt(v) for v in a1["seeds"])
+        lines.append(f"- A1 against {rule} under the same contract: mean {_fmt(a1['mean'])} s "
+                     f"[{seeds}], {a1['quorum']}/5 at most -{PRIMARY_THRESHOLD_SEC:g} s: "
+                     f"{'holds' if a1['holds'] else 'does not hold'}.")
+    a3 = reading["a3"]
+    lines.append(f"- A3: P0 {'passes' if a3['p0_passes'] else 'fails'} the family pass rule; "
+                 f"mean violation episodes P0 {_fmt(a3['p0_mean_violations'])}, P-A "
+                 f"{_fmt(a3['p_a_mean_violations'])}, rule version 2 as it is "
+                 f"{_fmt(a3['rule2_violations'])}.")
+    lines.append("- Robust (Stage 1b's rules against rule version 2 as it is): "
+                 + "; ".join(f"{n} ({r['criterion']}) mean {_fmt(r['mean'])}, "
+                             f"{r['quorum']}/5, {'holds' if r['holds'] else 'does not hold'}"
+                             for n, r in robust["rules"].items())
+                 + f": {'robust' if robust['robust'] else 'not robust'}"
+                 + (f" ({robust['reason']})" if robust["reason"] else "") + ".")
+    return lines + [""]
+
+
+def render(runs: dict, set_name: str,
+           method: Optional[tuple] = None) -> tuple[str, dict]:
+    """Return the report and the record; `method` (family, m_park) adds R021's readings."""
     record = {"set": set_name, **select(runs)}
+    if method is not None:
+        record["confirmation"] = confirmation(runs, *method)
     lines = [f"# Stage 4 on set {set_name}, in the kinematic simulator", "",
              f"{len(runs)} runs. Every number is in the kinematic simulator. A P-M or P-AM "
              "number selects the monitor candidate for Gazebo and is never a claim (amendment "
@@ -485,6 +617,8 @@ def render(runs: dict, set_name: str) -> tuple[str, dict]:
              f"Reported only: the monitor candidate under G0's own {DC_G0_FIRST_M:g} m "
              f"(the driver before item 31), under which only 0.07 m is eligible.", ""]
     lines += run_table(runs) + family_table(runs)
+    if method is not None:
+        lines += confirmation_section(record["confirmation"])
     lines += ["## Selection", "", "```json", json.dumps(record, indent=2), "```", ""]
     passing_p0 = [f for f, ok in record["p0_passes"].items() if ok]
     if passing_p0:
@@ -501,14 +635,25 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--set", required=True)
     parser.add_argument("--out", type=Path, required=True, help="the report (markdown)")
     parser.add_argument("--selection", type=Path, required=True, help="the record (JSON)")
+    parser.add_argument("--method", nargs=2, metavar=("FAMILY", "M_PARK"), default=None,
+                        help="the frozen method: add R021's confirmation readings")
     args = parser.parse_args(argv)
+    method = None
+    if args.method is not None:
+        family, margin = args.method
+        try:
+            method = (family, round(float(margin), 6))
+        except ValueError as error:
+            raise SystemExit(f"--method: m_park must be a number, got {margin}") from error
+        if method[1] not in MARGINS:
+            raise SystemExit(f"--method: m_park must be one of {list(MARGINS)}")
     try:
         runs = load_runs(args.runs, args.set)
     except (ValueError, OSError, json.JSONDecodeError) as error:
         raise SystemExit(str(error)) from error
     if not runs:
         raise SystemExit(f"no run of set {args.set} under {args.runs}")
-    text, record = render(runs, args.set)
+    text, record = render(runs, args.set, method)
     args.out.expanduser().write_text(text)
     args.selection.expanduser().write_text(json.dumps(record, indent=2) + "\n")
     print(f"{len(runs)} runs; branch {record['branch']}; method {record['method']}; "

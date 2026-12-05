@@ -377,6 +377,21 @@ def test_the_turn_sets_are_selectable_with_the_contract_in_their_rows():
     assert {"D", "C", "C_turn"} <= set(simbatch.SETS)
 
 
+@pytest.mark.parametrize("name", ["C_fast", "C_slow", "C_slow_limit", "C_old_trigger"])
+def test_cs_held_out_sets_are_selectable_and_are_confirmation_sets(name):
+    # Only built, never played.
+    specs = simbatch.select_specs(name, "rule2", only=[0, 1])
+
+    assert [s.info.episode_id for s in specs] == [0, 1]
+    assert {s.info.test_set for s in specs} == {name}
+    assert name in simbatch.SETS and name in simbatch.turn_sets.CONFIRMATION_SETS
+
+
+def test_cs_delay_bands_are_stage_2s():
+    assert {name[1:]: band for name, band in simbatch.turn_sets.HELD_OUT_DELAYS.items()} == {
+        name[1:]: band for name, band in simbatch.HELD_OUT_DELAYS.items()}
+
+
 def test_a_plain_run_says_the_contract_is_off(tmp_path):
     out = tmp_path / "out"
 
@@ -417,8 +432,10 @@ def test_a_mechanism_plays_the_contracts_episode():
     assert row["mechanism"] == "P-M"
 
 
-@pytest.mark.parametrize("name", ["C", "C_turn"])
-def test_a_confirmation_set_is_refused_without_its_switch(tmp_path, name):
+@pytest.mark.parametrize("name", ["C", "C_turn", "C_fast", "C_slow", "C_slow_limit",
+                                  "C_old_trigger"])
+def test_a_confirmation_set_is_refused_without_its_switch(tmp_path, never_play, name):
+    # never_play: had the refusal failed, nothing of C's persons is played.
     out = tmp_path / "out"
 
     with pytest.raises(SystemExit, match="confirmation set"):
@@ -545,7 +562,7 @@ def never_play(monkeypatch):
     monkeypatch.setattr(simbatch, "play", refuse)
 
 
-@pytest.mark.parametrize("name", ["D", "C", "C_turn"])
+@pytest.mark.parametrize("name", ["D", "C", "C_turn", "C_fast", "C_old_trigger"])
 @pytest.mark.parametrize("mechanism", ["P-M", "P-AM"])
 def test_the_monitor_on_a_turn_set_needs_a_withdrawal_file(
         tmp_path, never_play, name, mechanism):

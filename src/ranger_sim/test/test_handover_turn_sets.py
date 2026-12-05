@@ -131,3 +131,53 @@ def test_the_offsets_spread_over_the_whole_range():
 def test_an_unknown_set_is_refused():
     with pytest.raises(ValueError):
         turns.turn_set("B")
+
+
+# ---- R021's held-out sets, built on C's specs (built only, never played) ----------------
+
+def test_the_held_out_sets_are_confirmation_sets_and_turn_sets():
+    assert turns.HELD_OUT_SETS == ("C_fast", "C_slow", "C_slow_limit", "C_old_trigger")
+    assert set(turns.HELD_OUT_SETS) <= set(turns.CONFIRMATION_SETS)
+    assert {"C", "C_turn"} <= set(turns.CONFIRMATION_SETS)
+    assert "D" not in turns.CONFIRMATION_SETS
+    assert turns.ALL_SETS == ("D", "C", "C_turn", *turns.HELD_OUT_SETS)
+
+
+def test_the_delay_bands_are_stage_2s():
+    assert turns.HELD_OUT_DELAYS == {
+        "C_fast": (0.0, 0.4), "C_slow": (4.5, 6.5), "C_slow_limit": (6.0, 8.0)}
+
+
+@pytest.mark.parametrize("name", ["C_fast", "C_slow", "C_slow_limit"])
+def test_a_delay_set_is_c_with_only_the_delay_window_and_its_name_changed(name):
+    band = turns.HELD_OUT_DELAYS[name]
+    built = turns.turn_set(name)
+
+    assert len(built) == len(SETS["C"])
+    for spec, base in zip(built, SETS["C"]):
+        assert spec.settings.reaction_delay == band
+        assert (spec.info.reaction_delay, spec.info.test_set) == (band, name)
+        settings = dataclasses.replace(spec.settings, reaction_delay=base.settings.reaction_delay)
+        info = dataclasses.replace(spec.info, reaction_delay=base.info.reaction_delay,
+                                   test_set="C")
+        assert dataclasses.replace(spec, settings=settings, info=info) == base
+
+
+def test_the_old_trigger_set_is_c_with_the_turn_on_its_drawn_delay():
+    built = turns.turn_set(turns.OLD_TRIGGER)
+
+    assert len(built) == len(SETS["C"])
+    for spec, base in zip(built, SETS["C"]):
+        assert spec.settings.facing_change_at is None and spec.info.turn_offset_sec is None
+        assert spec.info.test_set == turns.OLD_TRIGGER
+        # the size of the turn and the delay of the old trigger are C's own draws
+        assert spec.settings.facing_change == base.settings.facing_change
+        assert spec.settings.facing_change_delay == base.settings.facing_change_delay
+        settings = dataclasses.replace(spec.settings,
+                                       facing_change_at=base.settings.facing_change_at)
+        info = dataclasses.replace(spec.info, turn_offset_sec=base.info.turn_offset_sec,
+                                   test_set="C")
+        assert dataclasses.replace(spec, settings=settings, info=info) == base
+    delays = [spec.settings.facing_change_delay for spec in built]
+    assert RANGES.facing_change_delay_min_sec <= min(delays)
+    assert max(delays) <= RANGES.facing_change_delay_max_sec

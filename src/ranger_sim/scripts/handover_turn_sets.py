@@ -14,7 +14,9 @@ gives every decider the same turn.
 
 C and C_turn are opened once, after the selected method is frozen: generating
 their specs runs no decider, and tools/run_handover_sim_batch.py refuses to play
-them without --open-confirmation.
+them without --open-confirmation. So are R021's held-out sets, built on C's
+specs (HELD_OUT_SETS): C_fast, C_slow, C_slow_limit (Stage 2's reaction delay
+bands) and C_old_trigger (the turn on its old trigger).
 
 The turn's draws (whether, by how much, when) come from a stream of their own,
 random.Random("turn:<set>:<seed>"), three per episode in a fixed order, so the
@@ -65,7 +67,17 @@ TURN_SETS = {
     "C": TurnSet(20261204, 1000, 6000000, AS_DRAWN),
     "C_turn": TurnSet(20261205, 1000, 7000000, EVERY),
 }
-CONFIRMATION_SETS = ("C", "C_turn")
+# R021's held-out sets (refine-logs/R014_PRESTATED.md, open items 2 and 3), all built on C's
+# specs: only the reaction delay window replaced (Stage 2's bands, run_handover_sim_batch's
+# HELD_OUT_DELAYS), or the turn given back its old trigger (facing_change_delay after the
+# robot first stood still nearby: the spec's own draw, the law the frozen weights were
+# trained with). They are C's persons, so they are confirmation sets too.
+HELD_OUT_DELAYS = {"C_fast": (0.0, 0.4), "C_slow": (4.5, 6.5), "C_slow_limit": (6.0, 8.0)}
+OLD_TRIGGER = "C_old_trigger"
+HELD_OUT_BASE = "C"
+HELD_OUT_SETS = (*HELD_OUT_DELAYS, OLD_TRIGGER)
+ALL_SETS = (*TURN_SETS, *HELD_OUT_SETS)
+CONFIRMATION_SETS = ("C", "C_turn", *HELD_OUT_SETS)
 
 
 def _turns(index: int, drawn_change: float, rule: str) -> bool:
@@ -101,10 +113,30 @@ def with_exogenous_turn(spec, index: int, rule: str, rng: random.Random, ranges,
                                  turn_offset_sec=offset, test_set=test_set))
 
 
+def with_delay(spec, band: tuple[float, float], test_set: str):
+    """`spec` with the reaction delay window `band` and the set name `test_set`, nothing else."""
+    band = (float(band[0]), float(band[1]))
+    return dataclasses.replace(
+        spec, settings=dataclasses.replace(spec.settings, reaction_delay=band),
+        info=dataclasses.replace(spec.info, reaction_delay=band, test_set=test_set))
+
+
+def with_old_trigger(spec, test_set: str):
+    """`spec` with its turn (if any) on the old trigger and the set name `test_set`."""
+    return dataclasses.replace(
+        spec, settings=dataclasses.replace(spec.settings, facing_change_at=None),
+        info=dataclasses.replace(spec.info, turn_offset_sec=None, test_set=test_set))
+
+
 def turn_set(name: str, ranges: Optional["envs.SamplerRanges"] = None) -> list:
-    """Return the specs of set `name` (D, C or C_turn); ValueError for another name."""
+    """Return the specs of set `name` (one of ALL_SETS); ValueError for another name."""
+    if name in HELD_OUT_DELAYS:
+        return [with_delay(spec, HELD_OUT_DELAYS[name], name)
+                for spec in turn_set(HELD_OUT_BASE, ranges)]
+    if name == OLD_TRIGGER:
+        return [with_old_trigger(spec, name) for spec in turn_set(HELD_OUT_BASE, ranges)]
     if name not in TURN_SETS:
-        raise ValueError(f"unknown turn set '{name}': one of {sorted(TURN_SETS)}")
+        raise ValueError(f"unknown turn set '{name}': one of {sorted(ALL_SETS)}")
     ranges = ranges or envs.SamplerRanges()
     chosen = TURN_SETS[name]
     rng = random.Random(chosen.seed)

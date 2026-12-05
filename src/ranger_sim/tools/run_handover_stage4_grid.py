@@ -16,9 +16,12 @@ rule versions 2 to 4, and the frozen `stage1` and `stage1b` weights of seeds 0 t
 A run whose run.json exists is skipped (a crash is resumed by running the grid again); a
 run directory with rows but no run.json is refused, to be deleted by hand and re-run.
 --deciders selects a part (rule2, rules, stage1, stage1b_seed3, ...); --only passes episode
-indices through (the dry run on set B); --list prints the runs and plays nothing. C and
-C_turn need --open-confirmation, as in the batch tool. Reads and writes files only: it
-opens no ROS topic and commands nothing. Simulation results only.
+indices through (the dry run on set B); --list prints the runs and plays nothing. C,
+C_turn and C's held-out sets need --open-confirmation, as in the batch tool.
+--confirmation FAMILY M_PARK replaces the grid with R021's 14 runs for the frozen method:
+rule version 2 as it is, rule versions 2 to 4 under P-A at M_PARK, and the family's five
+seeds under P0 at 0 and P-A at M_PARK. Reads and writes files only: it opens no ROS topic
+and commands nothing. Simulation results only.
 """
 
 import argparse
@@ -117,6 +120,26 @@ def grid(weights_root: Path, deciders: Optional[list[str]] = None) -> list[Run]:
             for label in labels for mechanism, m_park, timing in contracts()]
 
 
+def confirmation_runs(family: str, m_park: float, weights_root: Path) -> list[Run]:
+    """
+    R021's 14 runs on one confirmation set for the frozen method (`family`, P-A, `m_park`).
+
+    Rule version 2 as it is; rule versions 2 to 4 under the method's contract; the
+    family's five seeds under P0 at 0 and under P-A at `m_park`. ValueError for a family or
+    margin outside the grid's.
+    """
+    if family not in FAMILIES:
+        raise ValueError(f"unknown family '{family}': one of {list(FAMILIES)}")
+    if m_park not in MARGINS:
+        raise ValueError(f"m_park must be one of {list(MARGINS)}, got {m_park}")
+    runs = [Run("rule2", "rule2", "off", 0.0, None)]
+    runs += [Run(rule, rule, "P-A", m_park, None) for rule in RULES]
+    for label in (f"{family}_seed{k}" for k in SEEDS):
+        decider = _decider(label, weights_root)
+        runs += [Run(label, decider, "P0", 0.0, None), Run(label, decider, "P-A", m_park, None)]
+    return runs
+
+
 def argv_of(run: Run, set_name: str, root: Path, bracket: Path, jobs: int,
             only: Optional[list[int]] = None, open_confirmation: bool = False) -> list[str]:
     """Return the batch tool's arguments for `run`."""
@@ -144,8 +167,25 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--only", type=int, nargs="*", default=None)
     parser.add_argument("--open-confirmation", action="store_true")
+    parser.add_argument("--confirmation", nargs=2, metavar=("FAMILY", "M_PARK"), default=None,
+                        help="R021's 14 runs for the frozen method instead of the grid")
     parser.add_argument("--list", action="store_true", help="print the runs, play nothing")
     return parser
+
+
+def runs_of(args: argparse.Namespace) -> list[Run]:
+    """The runs `args` asks for: R021's 14 (--confirmation) or the grid (--deciders)."""
+    weights_root = args.weights_root.expanduser()
+    try:
+        if args.confirmation is not None:
+            if args.deciders:
+                raise ValueError("--confirmation names its own deciders: drop --deciders")
+            family, margin = args.confirmation
+            return confirmation_runs(family, round(float(margin), 6), weights_root)
+        deciders = expand_deciders(args.deciders) if args.deciders else None
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+    return grid(weights_root, deciders)
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -154,12 +194,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.set in turn_sets.CONFIRMATION_SETS and not args.open_confirmation:
         raise SystemExit(f"set {args.set} is a confirmation set, opened once after the "
                          f"freeze: pass --open-confirmation to play it")
-    try:
-        deciders = expand_deciders(args.deciders) if args.deciders else None
-    except ValueError as error:
-        raise SystemExit(str(error)) from error
     root = args.root.expanduser()
-    runs = grid(args.weights_root.expanduser(), deciders)
+    runs = runs_of(args)
     if args.list:
         for run in runs:
             print(run.name)

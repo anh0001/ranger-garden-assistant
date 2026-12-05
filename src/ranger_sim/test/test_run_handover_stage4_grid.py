@@ -180,3 +180,49 @@ def test_a_partial_run_is_refused_not_overwritten(tmp_path, never_play):
 def test_a_confirmation_set_needs_the_confirmation_flag(tmp_path, never_play):
     with pytest.raises(SystemExit, match="open-confirmation"):
         grid.main(["--set", "C", "--root", str(tmp_path), "--deciders", "rule2"])
+
+
+@pytest.mark.parametrize("name", ["C_fast", "C_slow", "C_slow_limit", "C_old_trigger"])
+def test_cs_held_out_sets_need_the_confirmation_flag_too(tmp_path, never_play, name):
+    with pytest.raises(SystemExit, match="open-confirmation"):
+        grid.main(["--set", name, "--root", str(tmp_path), "--confirmation", "stage1", "0.03"])
+
+
+def test_the_confirmation_is_r021s_fourteen_runs(tmp_path):
+    runs = grid.confirmation_runs("stage1b", 0.03, tmp_path)
+
+    assert len(runs) == 14
+    assert [r.name for r in runs[:4]] == [
+        "rule2/off", "rule2/P-A_m0.03", "rule3/P-A_m0.03", "rule4/P-A_m0.03"]
+    seeds = runs[4:]
+    assert [r.name for r in seeds[:2]] == ["stage1b_seed0/P0_m0.00", "stage1b_seed0/P-A_m0.03"]
+    assert {r.label for r in seeds} == {f"stage1b_seed{k}" for k in range(5)}
+    assert {(r.mechanism, r.m_park) for r in seeds} == {("P0", 0.0), ("P-A", 0.03)}
+    assert all(r.timing is None for r in runs)  # no monitor is played on C
+    assert seeds[0].decider == "policy:" + str(tmp_path / "stage1b/train/seed0/policy.npz")
+
+
+@pytest.mark.parametrize("family, margin", [("stage3_lockplace", 0.03), ("stage1", 0.05)])
+def test_a_confirmation_outside_the_grid_is_refused(tmp_path, never_play, family, margin):
+    with pytest.raises(ValueError):
+        grid.confirmation_runs(family, margin, tmp_path)
+    with pytest.raises(SystemExit):
+        grid.main(["--set", "D", "--root", str(tmp_path), "--confirmation", family,
+                   str(margin)])
+
+
+def test_the_confirmation_plays_its_fourteen_runs_with_the_flag(tmp_path, recorder):
+    # recorder: the batch tool's main is replaced, so C is not played here.
+    assert grid.main(["--set", "C_fast", "--root", str(tmp_path), "--confirmation", "stage1",
+                      "0", "--open-confirmation", "--jobs", "4"]) == 0
+
+    assert len(recorder) == 14
+    assert all("--open-confirmation" in argv and "--withdrawal" not in argv
+               for argv in recorder)
+    assert all(argv[argv.index("--set") + 1] == "C_fast" for argv in recorder)
+
+
+def test_the_confirmation_does_not_take_deciders(tmp_path, never_play):
+    with pytest.raises(SystemExit, match="drop --deciders"):
+        grid.main(["--set", "D", "--root", str(tmp_path), "--confirmation", "stage1", "0",
+                   "--deciders", "rules"])
