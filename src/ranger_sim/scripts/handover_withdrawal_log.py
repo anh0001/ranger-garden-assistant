@@ -33,7 +33,8 @@ from typing import Optional
 
 REQUEST, PAUSE, CANCEL, RETURNED, ABORTED = "request", "pause", "cancel", "returned", "aborted"
 LEG_START, LEG_END = "leg_start", "leg_end"
-EVENTS = (REQUEST, LEG_START, LEG_END, CANCEL, PAUSE, RETURNED, ABORTED)
+REFRESH = "refresh"  # a refreshed commitment (R026): the admission's or the forced one
+EVENTS = (REQUEST, LEG_START, LEG_END, CANCEL, PAUSE, RETURNED, ABORTED, REFRESH)
 ENDS = (CANCEL, RETURNED, ABORTED)  # what ends the attempt a request began
 PAUSED = "PAUSED"  # whole_body_mpc's state while the speed scale holds it
 STOP = "STOP"  # handover_safety's state while the hard layer stops the robot

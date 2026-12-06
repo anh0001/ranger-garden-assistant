@@ -1093,3 +1093,138 @@ def test_a_g0_episode_keeps_its_own_script_through_the_runs_settings():
 def test_g0_needs_the_monitor_and_no_script_of_the_runs(extra):
     with pytest.raises(SystemExit):
         batch.main(["--dry-run", "--set", "g0", "--rule-version", "2", *extra])
+
+
+@pytest.mark.parametrize("mechanism", ["P-AM", "P0"])
+def test_g0_needs_the_monitor_of_g0_itself(mechanism):
+    with pytest.raises(SystemExit):
+        batch.main(["--dry-run", "--set", "g0", "--rule-version", "2", "--mechanism", mechanism])
+
+
+# ---- Stage 4, M7: the transfer set (refine-logs/R026_PRESTATED.md) ------------------------
+
+TRANSFER_REPETITIONS = [0, 1, 2, 3]
+TURN_BASE_KEYS = ("facing_yaw", "hand_side", "hand_extends", "reaction_delay", "facing_change")
+
+
+def _transfer(contract=None):
+    return batch.select_episodes("transfer", 0, TRANSFER_REPETITIONS, 2, "enforce",
+                                 contract=contract)
+
+
+def _args(episode):
+    return batch.launch_arguments(episode, Path("/tmp/r/episodes.csv"), use_nav=False)
+
+
+def test_the_transfer_set_is_58_unique_keys_over_repetitions_0_to_3():
+    keys = [(e["episode_id"], e["repetition"]) for e in _transfer()]
+
+    assert len(keys) == 58 and len(set(keys)) == 58
+    assert [k for k in keys if k[1] == 0] == [(i, 0) for i in range(34)]
+    for repetition in (1, 2, 3):
+        assert [i for i, r in keys if r == repetition] == list(range(32, 40))
+
+
+def test_group_s_is_the_baseline_set_on_the_old_trigger():
+    group_s = batch.transfer_episodes(0, 0)
+
+    assert group_s == batch.baseline_episodes(0, 0)
+    assert all("facing_change_at" not in e for e in group_s)
+
+
+def test_group_t_turns_condition_32s_person_at_the_six_times_after_away():
+    baseline = batch.baseline_episodes(0, 2)
+    episodes = batch.transfer_episodes(0, 2)
+    turns = episodes[2:]
+
+    assert episodes[:2] == [baseline[32], baseline[33]]
+    assert [e["episode_id"] for e in turns] == list(range(34, 40))
+    assert [e["facing_change_at"] for e in turns] == [3.3, 10.0, 16.7, 23.3, 30.0, 36.7]
+    # Condition 32: facing 0 deg, the left hand, the hand extends, 0.5-1.0 s, +0.8 rad.
+    assert ([baseline[32][k] for k in TURN_BASE_KEYS]
+            == [0.0, "left", True, [0.5, 1.0], pytest.approx(0.8)])
+    for episode in turns:
+        assert [episode[k] for k in TURN_BASE_KEYS] == [baseline[32][k] for k in TURN_BASE_KEYS]
+        assert episode["seed"] == episode["episode_id"] + 2 * 100000
+        assert episode["repetition"] == 2
+
+
+@pytest.mark.parametrize("repetition", [4, 7])
+def test_the_transfer_set_has_no_repetition_above_3(repetition):
+    with pytest.raises(ValueError):
+        batch.transfer_episodes(0, repetition)
+
+
+def test_the_turn_time_goes_to_the_launch_only_when_set():
+    episodes = {(e["episode_id"], e["repetition"]): e for e in _transfer()}
+    plain = batch.select_episodes("baseline", 0, [0], 2, "enforce")
+
+    assert "facing_change_at:=36.7" in _args(episodes[(39, 3)])
+    assert "facing_change_at:=3.3" in _args(episodes[(34, 1)])
+    assert not [a for a in _args(episodes[(32, 1)]) if a.startswith("facing_change_at")]
+    assert [_args(episodes[(i, 0)]) for i in range(34)] == [_args(e) for e in plain]
+
+
+def test_a_failed_row_carries_the_turn_offset():
+    episodes = {(e["episode_id"], e["repetition"]): e for e in _transfer()}
+
+    assert batch.episode_row(episodes[(34, 1)], "bringup_failed")["turn_offset_sec"] == 3.3
+    assert batch.episode_row(episodes[(32, 0)], "bringup_failed")["turn_offset_sec"] == ""
+
+
+def test_the_mechanisms_are_the_drivers():
+    spec = importlib.util.spec_from_file_location(
+        "handover_withdrawal", PKG / "scripts" / "handover_withdrawal.py")
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+
+    assert tuple(batch.MECHANISMS) == tuple(driver.MECHANISMS)
+
+
+@pytest.mark.parametrize("mechanism", ["P0", "P-A", "P-M", "P-AM"])
+def test_every_mechanism_runs_the_driver_with_its_margin(mechanism):
+    contract = batch.contract_settings(mechanism, 0.07, "")
+    (episode, *_) = _transfer(contract)
+
+    assert f"mechanism:={mechanism}" in _args(episode) and "m_park:=0.07" in _args(episode)
+
+
+@pytest.mark.parametrize("mechanism", ["P0", "P-A"])
+def test_a_poll_script_needs_a_mechanism_with_the_monitor(mechanism):
+    with pytest.raises(ValueError):
+        batch.contract_settings(mechanism, 0.0, SCRIPT)
+
+
+def test_a_poll_script_reaches_a_p_am_episode():
+    contract = batch.contract_settings("P-AM", 0.07, SCRIPT)
+    (episode,) = batch.select_episodes("transfer", 1, [0], 2, "enforce", only=[12],
+                                       contract=contract)
+
+    assert f"poll_script:={SCRIPT}" in _args(episode) and "mechanism:=P-AM" in _args(episode)
+    assert episode["seed"] == 1012
+
+
+@pytest.mark.parametrize("repetitions", [["0"], ["0", "1", "2"], ["1", "2", "3"]])
+def test_a_transfer_run_short_of_its_repetitions_is_refused(repetitions):
+    # A detached part launched with 34 episodes would look complete.
+    with pytest.raises(SystemExit, match="repetitions 0 1 2 3"):
+        batch.main(["--dry-run", "--set", "transfer", "--rule-version", "2",
+                    "--repetitions", *repetitions])
+
+
+def test_a_transfer_run_of_chosen_episodes_may_name_its_repetitions(capsys):
+    assert batch.main(["--dry-run", "--set", "transfer", "--rule-version", "2", "--seed", "1",
+                       "--only", "34", "--repetitions", "1"]) == 0
+
+    assert "facing_change_at:=3.3" in capsys.readouterr().out
+
+
+def test_the_list_prints_each_of_the_58_keys_once(capsys):
+    assert batch.main(["--set", "transfer", "--rule-version", "2", "--repetitions", "0", "1",
+                       "2", "3", "--list"]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    keys = [line.split("\t")[0] for line in lines if not line.startswith("#")]
+    assert len(keys) == 58 and len(set(keys)) == 58
+    assert "34_r1" in keys and "39_r3" in keys and "33" in keys
+    assert lines[-1] == "# 58 episodes, 58 unique keys (episode, repetition)"

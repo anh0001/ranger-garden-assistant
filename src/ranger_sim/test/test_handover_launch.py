@@ -40,6 +40,8 @@ DEFAULTS = {
     "occupied": "false", "extend_from_occupied": "false", "policy_weights": "",
     # Stage 4: off is the baseline as it was; the rest only reach handover_withdrawal.py.
     "mechanism": "off", "m_park": "0.0", "poll_script": "",
+    # M7 (R026): unset, the old trigger; only person_proxy.py gets it.
+    "facing_change_at": "-1.0",
 }
 
 
@@ -231,7 +233,7 @@ def test_the_stage_0_5_arguments_reach_their_nodes_typed():
 
 @pytest.mark.parametrize("name, choices", [("rule_version", ["1", "2", "3", "4"]),
                                            ("scan_check", ["off", "observe", "enforce"]),
-                                           ("mechanism", ["off", "P-M"])])
+                                           ("mechanism", ["off", "P0", "P-A", "P-M", "P-AM"])])
 def test_the_choice_arguments(name, choices):
     argument = next(e for e in _entities()
                     if isinstance(e, DeclareLaunchArgument) and e.name == name)
@@ -262,7 +264,10 @@ def _runs(node, context):
 
 
 @pytest.mark.parametrize("mechanism, running", [("off", "handover_baseline.py"),
-                                                ("P-M", "handover_withdrawal.py")])
+                                                ("P0", "handover_withdrawal.py"),
+                                                ("P-A", "handover_withdrawal.py"),
+                                                ("P-M", "handover_withdrawal.py"),
+                                                ("P-AM", "handover_withdrawal.py")])
 def test_one_of_the_two_baselines_runs_under_the_baselines_name(mechanism, running):
     entities = _entities()
     context = _context(**{**_defaults(entities), "mechanism": mechanism})
@@ -292,6 +297,27 @@ def test_the_stage_4_arguments_reach_the_monitored_baseline_and_the_recorder_typ
     assert {k: monitored[k] for k in plain} == plain
     assert "mechanism" not in plain
     assert (recorder["mechanism"], recorder["m_park"]) == ("P-M", 0.0)
+
+
+@pytest.mark.parametrize("given, expected", [(None, -1.0), ("36.7", 36.7), ("10", 10.0)])
+def test_facing_change_at_reaches_the_person_and_the_recorder_typed_and_nothing_else(
+        given, expected):
+    # R026, item 1: the exogenous turn; the default (-1) is the old trigger. The recorder
+    # writes it as the row's turn_offset_sec.
+    entities = _entities()
+    values = _defaults(entities)
+    if given is not None:
+        values["facing_change_at"] = given
+    context = _context(**values)
+
+    person, _ = _evaluated(_node(entities, "person_proxy.py"), context)
+    baseline, _ = _evaluated(_node(entities, "handover_baseline.py"), context)
+    recorder, _ = _evaluated(_node(entities, "handover_recorder.py"), context)
+
+    for node in (person, recorder):
+        assert node["facing_change_at"] == expected
+        assert isinstance(node["facing_change_at"], float)
+    assert "facing_change_at" not in baseline
 
 
 def test_the_monitored_baseline_declares_the_configs_keys_and_its_own(ros):

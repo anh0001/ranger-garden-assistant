@@ -49,6 +49,14 @@ def test_a_message_that_is_not_an_event_is_refused(text):
         wl.parse_event(text)
 
 
+def test_a_refresh_is_an_event_that_ends_no_attempt():
+    text = json.dumps(_event("refresh", 30.0))
+
+    assert wl.REFRESH == "refresh"
+    assert wl.parse_event(text) == _event("refresh", 30.0)
+    assert wl.REFRESH not in wl.ENDS
+
+
 def test_the_log_is_beside_the_results_file():
     assert wl.log_path(Path("/r/episodes.csv")) == Path("/r/episodes.withdrawal.jsonl")
 

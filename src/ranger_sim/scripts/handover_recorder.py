@@ -119,7 +119,8 @@ SCALE_REQUEST_TOPIC = "/handover_safety/scale_request"  # the baseline's request
 MPC_SCALE_TOPIC = "/whole_body_mpc/speed_scale"  # what handover_safety sends on
 SCALE_REASON_TOPIC = "/handover_safety/scale_reason"
 EVENT_COUNTS = {withdrawal_log.REQUEST: "withdrawals",
-                withdrawal_log.RETURNED: "withdrawals_returned"}
+                withdrawal_log.RETURNED: "withdrawals_returned",
+                withdrawal_log.REFRESH: "refreshes"}
 ODOM_FRAME, TCP_FRAME = "odom", "piper_tcp"
 LATCHED_QOS = QoSProfile(
     depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE
@@ -190,6 +191,10 @@ class HandoverRecorder(Node):
         weights = p("policy_weights", "").value
         if len(delay) != 2:
             raise ValueError(f"reaction_delay must be [min, max], got {delay}")
+        # person_proxy's exogenous turn: seconds after AWAY ended; negative is the old trigger.
+        turn_at = float(p("facing_change_at", -1.0).value)
+        if not math.isfinite(turn_at):
+            raise ValueError(f"facing_change_at must be finite, got {turn_at}")
         self._info = EpisodeInfo(
             episode_id=p("episode_id", 0).value, seed=seed,
             facing_deg=math.degrees(p("facing_yaw", 0.0).value),
@@ -202,6 +207,7 @@ class HandoverRecorder(Node):
             scan_check=p("scan_check", EpisodeInfo.scan_check).value,
             occupied=occupied, policy=Path(weights).stem if weights else "",
             mechanism=p("mechanism", "").value, m_park=float(p("m_park", 0.0).value),
+            turn_offset_sec=turn_at if turn_at >= 0.0 else None,
         )
         self._motion_threshold = positive["motion_threshold"]
         self._cfg = cfg

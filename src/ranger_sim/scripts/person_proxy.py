@@ -26,7 +26,10 @@ still for still_sec, after a second delay from the same range the hand
 moves to the TCP and `take` turns true on contact. After the object
 detaches the hand returns to rest and the object is moved once to
 taken_object_pose (the person put it down). facing_change is added to the
-facing facing_change_delay after the robot first stood still nearby.
+facing facing_change_delay after the robot first stood still nearby; or, with
+facing_change_at (Stage 4, the exogenous turn; negative: unset), that long after
+the baseline's AWAY phase ended (/handover_baseline/phase), whatever the robot
+does afterwards.
 
 FaultInjector (pure): `faults` = [bias_x, bias_y, noise_std, dropout_start,
 dropout_sec, stale_start, stale_sec, latency_sec, jump_at, jump_x, jump_y,
@@ -95,6 +98,7 @@ HAND_SPEED_MPS = _person.HAND_SPEED_MPS
 HAND_REST, HAND_EXTENDED = _person.HAND_REST, _person.HAND_EXTENDED
 TAKE_REACH_M, SHOULDER_HEIGHT_M = _person.TAKE_REACH_M, _person.SHOULDER_HEIGHT_M
 SEAT_HEIGHT_M, FACING_CHANGE_DELAY_SEC = _person.SEAT_HEIGHT_M, _person.FACING_CHANGE_DELAY_SEC
+FACING_CHANGE_AT_UNSET = -1.0  # facing_change_at's default: the old trigger
 TAKEN_OBJECT_POSE, BIAS_RAMP_SEC = _person.TAKEN_OBJECT_POSE, _person.BIAS_RAMP_SEC
 PERSON_XY, REACTION_DELAY = _person.PERSON_XY, _person.REACTION_DELAY
 FAULT_FIELDS, NON_NEGATIVE_FAULTS = _person.FAULT_FIELDS, _person.NON_NEGATIVE_FAULTS
@@ -212,6 +216,9 @@ class PersonProxy(Node):
         if facing_change_delay < 0.0:
             raise ValueError(
                 f"facing_change_delay must not be negative, got {facing_change_delay}")
+        facing_change_at = float(p("facing_change_at", FACING_CHANGE_AT_UNSET).value)
+        if not math.isfinite(facing_change_at):
+            raise ValueError(f"facing_change_at must be finite, got {facing_change_at}")
         return ScriptSettings(
             x=p("person_x", PERSON_XY[0]).value, y=p("person_y", PERSON_XY[1]).value,
             start_facing=p("start_facing", START_FACING_RAD).value,
@@ -233,6 +240,7 @@ class PersonProxy(Node):
                 "extend_prob_idle", p("extend_prob_idle", EXTEND_PROB_IDLE).value),
             extend_prob_occupied=check_probability(
                 "extend_prob_occupied", p("extend_prob_occupied", EXTEND_PROB_OCCUPIED).value),
+            facing_change_at=facing_change_at if facing_change_at >= 0.0 else None,
         )
 
     def _declare_faults(self, seed: int) -> FaultInjector:
@@ -348,7 +356,7 @@ class PersonProxy(Node):
     def _tick(self) -> None:
         now = self._now()
         robot = self._robot_view(now)
-        truth = self._script.step(now, robot)
+        truth = self._script.step(now, robot, self._phase)  # the phase: the exogenous turn
         self._publish(GROUND_TRUTH, truth)
         distance = (math.inf if robot.base is None
                     else math.hypot(robot.base[0] - truth.x, robot.base[1] - truth.y))

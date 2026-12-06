@@ -21,14 +21,26 @@ poll finds the commitment not valid the reach ends and the withdrawal runs:
              not the grasp's; the leg's per-cycle hook polls and ends it on a
              cancellation
 
-RETURNED ends the episode with the outcome `withdrawn` (a drive away follows);
-the forced refresh of the full contract is not built here. ABORTED ends it
+Under P-M (G0's driver, unchanged) RETURNED ends the episode with the outcome
+`withdrawn` (a drive away follows). Under P-AM it is followed, as in the
+kinematic episode, by the forced refresh and the baseline's own choice, drive,
+wait and approach, then a second delivery; with no refresh left the episode
+ends `commit_aborted` (refine-logs/R026_PRESTATED.md, item 3). ABORTED ends it
 `commit_aborted` after the baseline's retreat. A hard-layer stop keeps its own
 outcome (`stopped`).
 
+The delivery mode protocol and the admission (P0, P-A, P-AM; R026, item 2): the
+choice and the wait at the pre-standoff ask the decisions through
+handover_contract_episode.answer_of, the kinematic episode's own path, with
+the admission (admits()) at the choice and the valid answers (wait_answers())
+at the pre-standoff, computed from the measured person and the odometry pose
+by the same pure functions (handover_commitment). A delivery the admission
+refuses is refreshed outside max_rechoices while the refresh budget lasts.
+The park pose is the kinematic model's prediction (a stated limit). P-M keeps
+G0's driver: no protocol, as in G0.
+
 Parameters (beside the baseline's):
-  mechanism        off | P-M (off: the plain baseline). Admission (P-A, P-AM) and
-                   the delivery mode protocol are not built on this side yet.
+  mechanism        off | P0 | P-A | P-M | P-AM (off: the plain baseline)
   m_park           the contract's margin in m
   hand_back_tolerance, hand_back_lead
   poll_script      G0's script: a JSON list of overrides of what a poll measures,
@@ -77,7 +89,61 @@ contract_sim = _load_sibling("handover_contract_episode")
 cc, sim = contract_sim.cc, contract_sim.sim
 reach, core, pick = base.reach, base.core, base.pick
 
-MECHANISMS = (cc.MECHANISM_OFF, "P-M")
+MECHANISMS = cc.MECHANISMS  # off, P0, P-A, P-M, P-AM
+# The mechanisms whose choice and wait run the protocol here: P-M stays G0's driver.
+PROTOCOL_MECHANISMS = (cc.P0, cc.P_A, cc.P_AM)
+REFRESH = "refresh"  # the event of a refresh (counted into the row's `refreshes`)
+# The park model of the admission and the commitment: the kinematic one (R026: a limit).
+PARK_TIMING = sim.SimTiming()
+
+
+def admits(option, person, need_place: bool, cfg, m_park: float, now: float) -> bool:
+    """
+    Whether the admission takes `option`: its reach from its pre-standoff would be valid.
+
+    ContractEpisode._admit with the measured person passed in.
+    """
+    kind = cc.KIND_PLACE if need_place else cc.KIND_OFFER
+    if kind == cc.KIND_OFFER and math.isinf(option.person_reach):  # a rule's raw option
+        option = contract_sim.rules_v2.fit_offer(person, option, cfg) or option
+    park = contract_sim.predict_park(option.pre_pose, option, person, kind, cfg, PARK_TIMING)
+    if park is None:
+        return False
+    return cc.valid(cc.Commitment(kind, option.pose, park, person.facing, now), person, cfg,
+                    m_park)
+
+
+def delivery_admitted(standoff, base_pose, person, mode: str, cfg, m_park: float,
+                      now: float) -> bool:
+    """Whether the admission takes the delivery of `mode` from `base_pose` (_delivery_admitted)."""
+    kind = cc.KIND_PLACE if mode == cc.MODE_SET_DOWN else cc.KIND_OFFER
+    if kind == cc.KIND_PLACE and not standoff.place_ok:
+        return True  # PLACE here re-chooses for the table: no reach is committed
+    park = contract_sim.predict_park(base_pose, standoff, person, kind, cfg, PARK_TIMING)
+    if park is None:
+        return False
+    return cc.valid(cc.Commitment(kind, standoff.pose, park, person.facing, now), person, cfg,
+                    m_park)
+
+
+def wait_answers(contract, person, base_pose, standoff, waited_sec: float,
+                 place_available: bool, rechoices: int, refreshes: int, cfg,
+                 now: float) -> tuple[frozenset, bool]:
+    """
+    The valid answers at the pre-standoff, and whether the admission blocks the delivery.
+
+    ContractEpisode._point at a waiting point, with its state passed in.
+    """
+    mode, forced = cc.delivery_mode(bool(person.hand_extended), waited_sec, place_available,
+                                    cfg)
+    admitted = (mode is None or not contract.admission
+                or delivery_admitted(standoff, base_pose, person, mode, cfg, contract.m_park,
+                                     now))
+    allowed = cc.allowed_answers(mode, forced, admitted, rechoices < cfg.max_rechoices,
+                                 refreshes < cc.REFRESH_BUDGET)
+    return allowed, not admitted
+
+
 WITHDRAWN = "withdrawn"
 ABORT_OUTCOME = contract_sim.ABORT_OUTCOME
 POLL_SEC = 0.05  # 20 Hz
@@ -134,6 +200,12 @@ class HandoverWithdrawal(base.HandoverBaseline):
         self._requests = 0  # withdrawal requests announced
         self._slide: Optional[tuple] = None  # HAND_BACK: start, end, yaw, began
         self._reach_origin: Optional[tuple] = None  # the tool before the reach
+        # The protocol (P0, P-A, P-AM): the refreshes, the last wait's block, the options.
+        self._protocol = self.contract.mechanism in PROTOCOL_MECHANISMS
+        self._refreshes = 0
+        self._blocked = False  # the last wait point's delivery was refused by the admission
+        self._options: tuple = ()  # the free standoffs of the last choice
+        self._deliveries = 0  # deliveries under the monitor; poll_script holds in the first
 
     # ---- what the node knows of itself --------------------------------------------------
     def switch_arm(self, stream: bool, strict: bool = True) -> bool:
@@ -180,7 +252,8 @@ class HandoverWithdrawal(base.HandoverBaseline):
             "recoverable": known and cc.recoverable(pose, pre, person, self.cfg),
             "pre_free": known and route_found and cc.pre_standoff_free(pre, person, self.cfg),
         }
-        forced = overridden(self._script, self._clocks, now)
+        # G0's script holds in the first delivery only: each delivery restarts the clocks.
+        forced = overridden(self._script, self._clocks, now) if self._deliveries <= 1 else {}
         values.update({k: v for k, v in forced.items() if k in POLL_FIELDS})
         if self._monitor is not None and self._monitor.state == cc.ACTIVE:
             self._governor_scale = 0.0 if forced.get(PAUSE_FIELD, False) else None
@@ -254,6 +327,160 @@ class HandoverWithdrawal(base.HandoverBaseline):
             self._clocks.setdefault(CLOCK_REACHED, self._clock_sec())
         super().set_phase(name, every_entry)
 
+    # ---- the protocol and the admission (P0, P-A, P-AM) -------------------------------------
+    def _decision_point(self, kind: str, episode, person, **contract) -> "sim.DecisionPoint":
+        """The kinematic episode's decision point, from what this node measures now."""
+        return sim.DecisionPoint(
+            kind=kind, person=person, options=self._options, need_place=episode.need_place,
+            waited_sec=episode.waited_sec, hand_extended=bool(person.hand_extended),
+            place_available=episode.place_available,
+            facing_at_choice=episode.facing_at_choice, rechoices=episode.rechoices,
+            base=self._odom_pose(), standoff=episode.standoff, now=self._clock_sec(),
+            **contract)
+
+    def choose(self, episode):
+        """The baseline's choice; under P-A and P-AM the decisions get the admission."""
+        if not self._protocol:
+            return super().choose(episode)
+        person = self.person()
+        if person is None:
+            self.get_logger().warn("no measured person: no standoff")
+            return None
+        self._options = tuple(core.candidates(person, self.cfg))
+        episode.place_available = any(s.offer_ok and s.place_ok for s in self._options)
+        admit = None
+        if self.contract.admission:
+            need_place, now, m_park = episode.need_place, self._clock_sec(), self.contract.m_park
+
+            def admit(option) -> bool:
+                return admits(option, person, need_place, self.cfg, m_park, now)
+        chosen = contract_sim.answer_of(
+            self.decisions, self._decision_point(sim.CHOOSE, episode, person, admit=admit))
+        if chosen is None:
+            self.get_logger().warn(f"no standoff taken ({len(self._options)} free, "
+                                   f"{self.contract.mechanism})")
+            return None
+        episode.standoff, episode.facing_at_choice = chosen, person.facing
+        self.get_logger().info(
+            f"standoff ({self.contract.mechanism}): bearing "
+            f"{math.degrees(chosen.bearing):.0f} deg, {chosen.distance:.2f} m, base "
+            f"{pick.format_pose(chosen.pose)}; {len(self._options)} free")
+        return chosen
+
+    def await_hand(self, episode) -> str:
+        """The baseline's wait at the pre-standoff, answered inside the valid answers."""
+        if not self._protocol or not self.execute:
+            return super().await_hand(episode)
+        start, deadline = self._clock_sec(), time.time() + base.HAND_WAIT_WALL_SEC
+        non_free_since, self._blocked = None, False
+        while rclpy.ok() and time.time() < deadline:
+            person, now = self.person(), self._clock_sec()
+            episode.waited_sec = now - start
+            if person is not None and episode.rechoices < self.cfg.max_rechoices:
+                # As the baseline: a standoff non-free on every poll for NON_FREE_HOLD_SEC.
+                non_free_since = sim._non_free_since(
+                    non_free_since, now, core.is_free(episode.standoff.pose, person, self.cfg))
+                if (non_free_since is not None
+                        and now - non_free_since >= core.NON_FREE_HOLD_SEC - 1e-9):
+                    self.get_logger().info("the standoff is no longer free")
+                    episode.rechoose_reason = "the standoff is no longer free"
+                    return base.RECHOOSE
+            if person is not None:
+                answer = self._wait_answer(episode, person, now)
+                if answer != core.WAIT:
+                    return answer
+            rclpy.spin_once(self, timeout_sec=reach.STATE_POLL_SEC)
+        self.get_logger().error("no decision while waiting for the hand: out of time")
+        return ""
+
+    def _wait_answer(self, episode, person, now: float) -> str:
+        """One waiting point: the valid answers, the decisions' answer inside them."""
+        pose = self._odom_pose() or episode.standoff.pre_pose
+        allowed, blocked = wait_answers(
+            self.contract, person, pose, episode.standoff, episode.waited_sec,
+            episode.place_available, episode.rechoices, self._refreshes, self.cfg, now)
+        answer = contract_sim.answer_of(
+            self.decisions, self._decision_point(sim.WAIT_POINT, episode, person,
+                                                 allowed=allowed))
+        if answer not in allowed:
+            raise ValueError(f"not a valid answer under the contract: {answer!r} "
+                             f"(valid: {sorted(allowed)})")
+        if answer != core.WAIT:
+            self._blocked = answer == base.RECHOOSE and blocked
+        return answer
+
+    def _transit(self, episode) -> Optional[str]:
+        """The baseline's transit; a delivery the admission refused is refreshed."""
+        if not self._protocol:
+            return super()._transit(episode)
+        while True:
+            self.set_phase(base.TRANSIT, every_entry=True)
+            standoff = self.choose(episode)
+            if standoff is None:
+                return None
+            self._do("drive to the pre-standoff",
+                     lambda: self.drive(standoff.pre_pose, "drive to the pre-standoff"))
+            answer = self.await_hand(episode)
+            if not answer:
+                raise base.StepFailed("wait for the hand")
+            if answer == base.RECHOOSE and self._blocked:
+                self._refresh("the admission refused the delivery")  # outside max_rechoices
+                continue
+            if answer == base.RECHOOSE or (answer == core.PLACE and not standoff.place_ok):
+                episode.rechoices += 1
+                episode.need_place = episode.need_place or answer == core.PLACE
+                why = ((episode.rechoose_reason or "the facing changed")
+                       if answer == base.RECHOOSE else "the table is needed")
+                episode.rechoose_reason = ""
+                self.get_logger().info(f"re-choosing the standoff ({episode.rechoices}): {why}")
+                continue
+            return answer
+
+    def _refresh(self, why: str) -> None:
+        self._refreshes += 1
+        self.get_logger().info(f"refreshing the commitment ({self._refreshes}): {why}")
+        self._emit(REFRESH)
+
+    def episode(self, plan) -> str:
+        """The baseline's episode; under P-AM a return is refreshed and delivered again."""
+        if not (self._protocol and self.contract.monitor):
+            return super().episode(plan)
+        episode = self._episode
+        self.set_phase(base.PICK)
+        for caption, action in self.prefix_steps(plan):
+            self._do(caption, action)
+        self.set_phase(base.AWAY)
+        drive_away = True
+        while True:
+            try:  # as the baseline: NoRoute only from the drive away and the transit
+                if drive_away:
+                    self._do("drive away", lambda: self.drive(self._away(), "drive away"))
+                    drive_away = False
+                answer = self._transit(episode)
+            except base.NoRoute:
+                return base.NO_ROUTE  # no retreat drive: the base never left its last pose
+            if answer is None:
+                return base.NO_STANDOFF
+            self._returned = False
+            outcome = self._approach_and_deliver(episode, answer)
+            if outcome != WITHDRAWN:
+                break
+            if self._refreshes >= cc.REFRESH_BUDGET:  # no refresh left after a return
+                outcome = ABORT_OUTCOME
+                break
+            self._refresh("the forced refresh after a return")
+        self._retreat(episode, plan)
+        return outcome
+
+    def _approach_and_deliver(self, episode, answer: str) -> str:
+        """The baseline's episode() between the transit and the retreat."""
+        self.set_phase(base.APPROACH)
+        standoff = episode.standoff
+        self._do("MPC base box", lambda: self.publish_box(standoff))
+        self._do("base to the whole-body MPC", lambda: self.set_base_owner(True))
+        self._do("arm to streamed setpoints", lambda: self.switch_arm(stream=True))
+        return self._deliver_and_release(episode, answer)
+
     # ---- the delivery under the monitor ---------------------------------------------------
     def _commit(self, episode, answer: str) -> Optional["cc.Commitment"]:
         person, pose = self.person(), self._odom_pose()
@@ -274,6 +501,7 @@ class HandoverWithdrawal(base.HandoverBaseline):
         if commitment is None:
             return super()._deliver_and_release(episode, answer)
         self._commitment, self._monitor = commitment, cc.MonitorState()
+        self._deliveries += 1
         self._clocks = {CLOCK_DELIVERY: self._clock_sec()}
         self._reach_origin = self._tcp_in_odom()  # where the tool is before the reach
         self._requests, self._watch = 0, True

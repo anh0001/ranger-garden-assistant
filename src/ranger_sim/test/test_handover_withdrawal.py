@@ -22,6 +22,10 @@ _spec = importlib.util.spec_from_file_location("handover_withdrawal",
 wd = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(wd)
 base, core, cc = wd.base, wd.core, wd.cc
+_log_spec = importlib.util.spec_from_file_location(
+    "handover_withdrawal_log", PKG / "scripts" / "handover_withdrawal_log.py")
+wl = importlib.util.module_from_spec(_log_spec)
+_log_spec.loader.exec_module(wl)
 
 PERSON_XY = (0.504, -0.858)
 SPIN_SEC = 0.05
@@ -510,11 +514,115 @@ def test_a_hand_that_never_comes_back_times_out_twice_and_aborts(driven):
     assert log.phases[-1] == "DONE: commit_aborted"
 
 
+# ---- the protocol, the admission, the second delivery (R026, items 2 and 3) ---------------
+
+
+@pytest.mark.parametrize("mechanism", ["P0", "P-A"])
+def test_the_protocol_mechanisms_deliver_without_a_monitor(driven, mechanism):
+    node, log, _ = driven(mechanism=mechanism, rule_version=2)
+
+    assert node.run()
+
+    assert log.phases[-1] == "DONE: handover" and log.events == []
+    assert node.captions[-len(RETREAT):] == RETREAT
+
+
+def test_every_answer_under_the_protocol_is_one_of_its_valid_answers(driven, monkeypatch):
+    seen, answer_of = [], wd.contract_sim.answer_of
+
+    def spy(decisions, point):
+        answer = answer_of(decisions, point)
+        seen.append((point.kind, point.admit, point.allowed, answer))
+        return answer
+
+    monkeypatch.setattr(wd.contract_sim, "answer_of", spy)
+    node, _, _ = driven(mechanism="P-A", rule_version=2)
+    node.run()
+
+    assert seen[0][0] == wd.sim.CHOOSE and seen[0][1] is not None  # the admission is given
+    waits = [(allowed, answer) for kind, _, allowed, answer in seen if kind == wd.sim.WAIT_POINT]
+    assert waits and all(answer in allowed for allowed, answer in waits)
+    assert waits[-1][1] == core.OFFER
+
+
+def test_p0_gives_no_admission_to_the_choice(driven, monkeypatch):
+    seen, answer_of = [], wd.contract_sim.answer_of
+    monkeypatch.setattr(wd.contract_sim, "answer_of",
+                        lambda decisions, point: seen.append(point) or answer_of(decisions, point))
+    node, _, _ = driven(mechanism="P0", rule_version=2)
+    node.run()
+
+    assert seen[0].kind == wd.sim.CHOOSE and seen[0].admit is None
+
+
+def test_an_admission_that_takes_no_standoff_ends_the_episode_no_standoff(driven, monkeypatch):
+    monkeypatch.setattr(wd, "admits", lambda *args: False)
+    node, log, _ = driven(mechanism="P-A", rule_version=2)
+
+    assert node.run()
+
+    assert log.phases[-1] == "DONE: no_standoff"
+    assert ("target", "MPC: offer") not in log.calls
+
+
+def test_the_refresh_is_an_event_the_log_and_the_recorder_take():
+    assert wd.REFRESH == wl.REFRESH
+    assert wd.REFRESH in wl.EVENTS
+
+
+def test_a_refused_delivery_is_refreshed_outside_max_rechoices(driven, monkeypatch):
+    node, log, _ = driven(mechanism="P-A", rule_version=2)
+    monkeypatch.setattr(wd, "delivery_admitted", lambda *args: node._refreshes >= 1)
+
+    assert node.run()
+
+    assert _names(log) == [("refresh", None)]
+    assert log.phases.count("TRANSIT") == 2 and log.phases[-1] == "DONE: handover"
+    assert node._episode.rechoices == 0
+
+
+def test_after_a_return_the_forced_refresh_delivers_again(driven):
+    # The poll script holds during the first delivery only: the second is polled as measured.
+    node, log, _ = driven([_valid_false(1.0)], mechanism="P-AM", rule_version=2)
+
+    assert node.run()
+
+    assert _names(log) == FULL_WITHDRAWAL + [("refresh", None)]
+    assert log.phases.count("TRANSIT") == 2 and log.phases.count("OFFER") == 2
+    assert log.phases[-1] == "DONE: handover"
+    assert log.calls.count(("target", "MPC: offer")) == 2
+    assert node.captions[-len(RETREAT):] == RETREAT  # after the second delivery: the baseline's
+
+
+def test_with_no_refresh_left_a_return_aborts(driven, monkeypatch):
+    monkeypatch.setattr(wd.cc, "REFRESH_BUDGET", 0)
+    node, log, world = driven([_valid_false(1.0)], mechanism="P-AM", rule_version=2)
+
+    assert node.run()
+
+    assert _names(log) == FULL_WITHDRAWAL
+    assert log.phases[-2:] == ["RETREAT", "DONE: commit_aborted"]
+    assert log.calls.count(("target", "MPC: offer")) == 1
+    assert world.base == tuple(node._away())
+
+
+def test_p_m_keeps_g0s_driver_a_return_ends_withdrawn(driven, monkeypatch):
+    seen, answer_of = [], wd.contract_sim.answer_of
+    monkeypatch.setattr(wd.contract_sim, "answer_of",
+                        lambda decisions, point: seen.append(point) or answer_of(decisions, point))
+    node, log, _ = driven([_valid_false(1.0)], mechanism="P-M", rule_version=2)
+
+    assert node.run()
+
+    assert seen == [] and _names(log) == FULL_WITHDRAWAL
+    assert log.phases[-1] == "DONE: withdrawn"
+
+
 # ---- parameters ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("parameters", [
-    {"mechanism": "P-AM"}, {"hand_back_lead": -0.01}, {"m_park": -0.01}])
+    {"mechanism": "P-X"}, {"hand_back_lead": -0.01}, {"m_park": -0.01}])
 def test_a_bad_parameter_is_refused_at_start(driven, parameters):
     with pytest.raises(ValueError):
         driven(**parameters)

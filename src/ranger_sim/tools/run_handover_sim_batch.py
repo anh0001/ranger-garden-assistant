@@ -26,6 +26,9 @@ Sets:
   C_fast, C_slow, C_slow_limit, C_old_trigger  handover_turn_sets.HELD_OUT_SETS:
             C with Stage 2's delay bands, or with the turn on its old trigger
             (R021's held-out sets); confirmation sets, refused as C is
+  transfer  run_handover_batch.py's transfer set (R026, M7), its 58 episodes over
+            repetitions 0 to 3 whatever --repetitions: the [kin] values of the Gazebo
+            transfer; the monitor needs --withdrawal there, as on the turn sets
 Deciders (--decisions): rule1 (handover_core.RuleDecisions), rule2
   (handover_rules_v2.RuleDecisionsV2), rule3, rule4 (handover_rules_v3.py),
   policy:<policy.npz> (handover_policy.PolicyDecisions; the row's policy column is
@@ -99,7 +102,14 @@ SET_A, SET_A_STRESS, SET_A_REPETITIONS = "A", "A_stress", (0, 1, 2)
 # [0.5, 4.0] s; B_slow_limit reaches the patience limits (a take needs about the delay
 # plus 1.3 s, under take_timeout_sec 10 s).
 HELD_OUT_DELAYS = {"B_fast": (0.0, 0.4), "B_slow": (4.5, 6.5), "B_slow_limit": (6.0, 8.0)}
-SETS = ("baseline", SET_A, SET_A_STRESS, "B", *HELD_OUT_DELAYS, *turn_sets.ALL_SETS)
+# Stage 4, M7 (refine-logs/R026_PRESTATED.md): run_handover_batch.py's transfer set, all of
+# its repetitions (group S is 0, group T 1 to 3): the [kin] counterpart of the Gazebo rows.
+SET_TRANSFER = "transfer"
+SET_TRANSFER_REPETITIONS = (0, *batch.TRANSFER_REPETITIONS)
+SETS = ("baseline", SET_A, SET_A_STRESS, "B", *HELD_OUT_DELAYS, *turn_sets.ALL_SETS,
+        SET_TRANSFER)
+# Where the monitor needs a fitted withdrawal timing (the placeholder is never played there).
+TIMED_SETS = (*turn_sets.ALL_SETS, SET_TRANSFER)
 commitment = contract_sim.cc
 NO_CONTRACT = commitment.Contract()
 POLICY_RULE_VERSION = 2  # a policy keeps version 2's speed scale and route
@@ -193,10 +203,11 @@ def row_label(decider: str, label: Optional[str] = None) -> str:
 def spec_of_episode(episode: dict, rule_version: int, occupied: bool = False,
                     test_set: str = "") -> "sim.EpisodeSpec":
     """Return the simulator's spec of one of run_handover_batch's episodes (the flag set)."""
+    turn_at = batch._turn_offset(episode)  # R026's exogenous turn; None: the old trigger
     settings = sim.script_settings(
         episode["facing_yaw"], episode["hand_side"], bool(episode["hand_extends"]),
         tuple(episode["reaction_delay"]), episode["facing_change"], CFG.footprint,
-        occupied=occupied)
+        occupied=occupied, facing_change_at=turn_at)
     info = metrics_model.EpisodeInfo(
         episode_id=episode["episode_id"], seed=episode["seed"],
         facing_deg=math.degrees(episode["facing_yaw"]), hand_side=episode["hand_side"],
@@ -206,7 +217,7 @@ def spec_of_episode(episode: dict, rule_version: int, occupied: bool = False,
         faults=tuple(episode["faults"]), rule_version=rule_version,
         repetition=episode.get("repetition", 0), attempt=0,
         fault_phase=episode.get("fault_phase", ""), scan_check=SIM_SCAN_CHECK,
-        occupied=occupied, backend="kinematic", test_set=test_set)
+        occupied=occupied, backend="kinematic", test_set=test_set, turn_offset_sec=turn_at)
     return sim.EpisodeSpec(settings=settings, seed=episode["seed"],
                            faults=person_model.parse_faults(episode["faults"]),
                            info=metrics_model.check_info(info))
@@ -260,6 +271,10 @@ def select_specs(set_name: str, decider: str, repetitions: Optional[list[int]] =
                  for spec in envs.test_set_b()]
     elif set_name in turn_sets.ALL_SETS:
         specs = turn_sets.turn_set(set_name)
+    elif set_name == SET_TRANSFER:
+        specs = [spec_of_episode(episode, 2, test_set=SET_TRANSFER)
+                 for repetition in SET_TRANSFER_REPETITIONS
+                 for episode in batch.transfer_episodes(seed, repetition)]
     else:
         raise ValueError(f"unknown set '{set_name}': one of {list(SETS)}")
     return [_for_decider(spec, decider, label, contract) for spec in specs
@@ -410,7 +425,7 @@ def withdrawal_of(args: argparse.Namespace, contract) -> tuple:
     if path is not None and not contract.monitor:
         raise ValueError("--withdrawal is the monitor's: give --mechanism P-M or P-AM")
     if path is None:
-        if contract.monitor and args.set in turn_sets.ALL_SETS:
+        if contract.monitor and args.set in TIMED_SETS:
             raise ValueError(f"--mechanism {args.mechanism} on set {args.set} needs "
                              f"--withdrawal (the placeholder timing is not played there)")
         return None, None

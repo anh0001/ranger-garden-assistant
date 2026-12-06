@@ -603,3 +603,55 @@ def test_a_missing_withdrawal_file_is_refused(tmp_path):
                        "--withdrawal", str(tmp_path / "absent.json"), "--out", str(out)])
 
     assert not out.exists()
+
+
+# ---- Stage 4, M7: the transfer set's kinematic counterpart (R026) --------------------------
+# Its specs are checked here; no test plays one of its episodes (the [kin] values are played
+# once, after the code freeze, for the follow-up note).
+
+
+def test_the_transfer_set_is_the_gazebo_tools_58_episodes(never_play):
+    specs = simbatch.select_specs("transfer", "rule2")
+    episodes = [e for r in (0, 1, 2, 3) for e in batch.transfer_episodes(0, r)]
+
+    keys = [(s.info.episode_id, s.info.repetition) for s in specs]
+    assert keys == [(e["episode_id"], e["repetition"]) for e in episodes]
+    assert len(set(keys)) == 58
+    assert [s.seed for s in specs] == [e["seed"] for e in episodes]
+    assert {s.info.test_set for s in specs} == {"transfer"}
+
+
+def test_the_transfer_sets_turn_times_reach_the_person_and_the_row(never_play):
+    specs = {(s.info.episode_id, s.info.repetition): s
+             for s in simbatch.select_specs("transfer", "rule2")}
+
+    assert [specs[(i, 1)].settings.facing_change_at for i in range(34, 40)] == [
+        3.3, 10.0, 16.7, 23.3, 30.0, 36.7]
+    assert [specs[(i, 3)].info.turn_offset_sec for i in range(34, 40)] == [
+        3.3, 10.0, 16.7, 23.3, 30.0, 36.7]
+    for key in [(32, 0), (33, 2), (5, 0)]:
+        assert specs[key].settings.facing_change_at is None
+        assert specs[key].info.turn_offset_sec is None
+    assert specs[(34, 1)].settings.facing_change == pytest.approx(0.8)
+    assert specs[(34, 1)].settings.facing_yaw == specs[(32, 1)].settings.facing_yaw == 0.0
+
+
+def test_the_transfer_sets_contract_goes_into_every_row(never_play):
+    contract = simbatch.commitment.Contract("P-A", 0.0)
+
+    specs = simbatch.select_specs("transfer", "rule2", contract=contract, only=[34])
+
+    assert [(s.info.mechanism, s.info.m_park, s.info.repetition) for s in specs] == [
+        ("P-A", 0.0, 1), ("P-A", 0.0, 2), ("P-A", 0.0, 3)]
+
+
+@pytest.mark.parametrize("mechanism", ["P-M", "P-AM"])
+def test_the_monitor_on_the_transfer_set_needs_a_withdrawal_file(
+        tmp_path, never_play, mechanism):
+    out = tmp_path / "out"
+
+    with pytest.raises(SystemExit, match="--withdrawal"):
+        simbatch.main(["--set", "transfer", "--decisions", "rule2", "--only", "34",
+                       "--mechanism", mechanism, "--m-park", "0.07", "--out", str(out)])
+
+    assert not out.exists()

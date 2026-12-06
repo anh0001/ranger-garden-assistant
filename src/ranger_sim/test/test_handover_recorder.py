@@ -840,6 +840,38 @@ def _withdrawal(name, t, leg=None, attempt=1):
     return String(data=json.dumps({"event": name, "leg": leg, "attempt": attempt, "t": t}))
 
 
+def test_a_refresh_is_counted_in_the_row(make_node, tmp_path):
+    path = tmp_path / "episodes.csv"
+    node = make_node(results_file=str(path), episode_id=7, mechanism="P-A")
+    clock = [5.0]
+    node._now = lambda: clock[0]
+
+    node._on_phase(String(data="TRANSIT"))
+    clock[0] = 9.0
+    node._on_withdrawal(_withdrawal("refresh", 9.0, attempt=0))
+    node._on_withdrawal(_withdrawal("refresh", 12.0, attempt=0))
+    node._on_phase(String(data="DONE: handover"))
+
+    (row,) = list(csv.DictReader(path.open()))
+    assert (row["withdrawals"], row["withdrawals_returned"], row["refreshes"]) == (
+        "0", "0", "2")
+
+
+@pytest.mark.parametrize("at, offset", [(None, None), (-1.0, None), (0.0, 0.0), (36.7, 36.7)])
+def test_facing_change_at_is_the_rows_turn_offset(make_node, tmp_path, at, offset):
+    params = {} if at is None else {"facing_change_at": at}
+
+    node = make_node(results_file=str(tmp_path / "episodes.csv"), **params)
+
+    assert node._info.turn_offset_sec == offset
+
+
+@pytest.mark.parametrize("at", [math.nan, math.inf])
+def test_a_facing_change_at_that_is_not_finite_is_refused(make_node, tmp_path, at):
+    with pytest.raises(ValueError):
+        make_node(results_file=str(tmp_path / "episodes.csv"), facing_change_at=at)
+
+
 def test_a_withdrawal_is_counted_in_the_row_and_logged_beside_it(make_node, tmp_path):
     path = tmp_path / "episodes.csv"
     node = make_node(results_file=str(path), episode_id=6, mechanism="P-M", m_park=0.03)

@@ -27,6 +27,11 @@ Sets:
             then jumps (steps) and biases (0.25 s drifts) armed at APPROACH
             (fault_phase), toward / away from / left / right of the robot
             (the line person -> robot, -60 deg) x 0.1, 0.2, 0.3 m x 2: 53
+  transfer  Stage 4's M7 (refine-logs/R026_PRESTATED.md), with --repetitions 0 1 2 3:
+            repetition 0 is the baseline set (34); repetitions 1 to 3 are ids 32 and 33,
+            then ids 34 to 39, condition 32's person turned 0.8 rad at 3.3, 10.0, 16.7,
+            23.3, 30.0, 36.7 s after AWAY ended (facing_change_at): 58 keys; --list
+            prints them
 
 Seeds: batch_seed x 1000 + index + repetition x 100000 (repetition 0 has
 Stage 0's seeds; both rule versions get the same ones). --rule-version,
@@ -142,10 +147,21 @@ BAG_TOPICS = ("/odom", "/cmd_vel", "/cmd_vel_manip", "/cmd_vel_gated",
 FASTDDS = shutil.which("fastdds") or "fastdds"
 
 
-# Stage 4 (handover_baseline.launch.py's choice): the monitor. The withdrawal's first
-# target is retargeted while the MPC tracks; G0 of 2026-12-03 also ran a route that paused
-# first, and it was dropped (the tool went on towards the person during the pause).
-MECHANISM_OFF, MECHANISMS = "off", ("off", "P-M")
+# Stage 4 (handover_baseline.launch.py's choice): off runs handover_baseline.py, every
+# other mechanism handover_withdrawal.py (R026: the same list in the tool, the launch and
+# the driver). P-M is G0's monitor; P0, P-A and P-AM run the protocol, P-AM delivers again
+# after a return. The withdrawal's first target is retargeted while the MPC tracks; G0 of
+# 2026-12-03 also ran a route that paused first, and it was dropped.
+MECHANISM_OFF, MECHANISM_MONITOR = "off", "P-M"
+MECHANISMS = ("off", "P0", "P-A", "P-M", "P-AM")
+MONITOR_MECHANISMS = ("P-M", "P-AM")  # the poll script needs the monitor
+FACING_CHANGE_AT_UNSET = -1.0  # the launch's default: the person's old trigger
+
+
+def _turn_offset(episode: dict) -> Optional[float]:
+    """The row's turn_offset_sec: the episode's facing_change_at, None when unset."""
+    at = episode.get("facing_change_at", FACING_CHANGE_AT_UNSET)
+    return float(at) if at >= 0.0 else None
 
 
 def episode_seed(batch_seed: int, index: int, repetition: int = 0) -> int:
@@ -345,9 +361,42 @@ def calib_episodes(seed: int, repetition: int = 0) -> list[dict]:
     return g0_episodes(seed, repetition, CALIB_CONDITIONS, CALIB_PAUSED_CONDITIONS)
 
 
+# ---- Stage 4, M7: the transfer set (refine-logs/R026_PRESTATED.md) ------------------------
+# Group S: the baseline set, repetition 0. Group T, repetitions 1 to 3: the baseline set's two
+# turn conditions on the old trigger, then condition 32's person turned at these times after
+# AWAY ended (R014: the quantile midpoints of U(0, 40) s).
+TRANSFER_OLD_TRIGGER = (32, 33)
+TRANSFER_TURN_BASE = 32  # facing 0 deg, the left hand, the hand extends, 0.5-1.0 s, +0.8 rad
+TRANSFER_TURN_SEC = (3.3, 10.0, 16.7, 23.3, 30.0, 36.7)
+TRANSFER_REPETITIONS = (1, 2, 3)  # group T; repetition 0 is group S
+
+
+def transfer_episodes(seed: int, repetition: int = 0) -> list[dict]:
+    """
+    Return the transfer set's episodes of `repetition`: 58 over repetitions 0 to 3.
+
+    Repetition 0 is group S, the 34 baseline episodes. Repetitions 1 to 3 are group T:
+    ids 32 and 33 as in group S, then ids 34 to 39, condition 32's person with its turn at
+    TRANSFER_TURN_SEC after AWAY ended (`facing_change_at`). ValueError for any other
+    repetition: --resume keys rows by id and repetition, so the keys must stay these.
+    """
+    baseline = baseline_episodes(seed, repetition)
+    if repetition == 0:
+        return baseline
+    if repetition not in TRANSFER_REPETITIONS:
+        raise ValueError(f"the transfer set has repetitions 0 to {TRANSFER_REPETITIONS[-1]}, "
+                         f"got {repetition}")
+    source = baseline[TRANSFER_TURN_BASE]
+    turns = [{**source, "episode_id": index, "seed": episode_seed(seed, index, repetition),
+              "facing_change_at": at,
+              "label": f"c{TRANSFER_TURN_BASE} ({source['label']}) at {at:g} s after AWAY"}
+             for index, at in enumerate(TRANSFER_TURN_SEC, start=len(baseline))]
+    return [baseline[i] for i in TRANSFER_OLD_TRIGGER] + turns
+
+
 SETS = {"baseline": baseline_episodes, "faults": fault_episodes,
         "faults_late": late_fault_episodes, "g0": g0_episodes, "g0b": g0b_episodes,
-        "calib": calib_episodes}
+        "calib": calib_episodes, "transfer": transfer_episodes}
 # Their episodes carry their own poll script; they need the monitor.
 SCRIPTED_SETS = ("g0", "g0b", "calib")
 # Stage 2: the occupied cue per episode; "agree": busy hands exactly when no hand extends.
@@ -391,12 +440,17 @@ def contract_settings(mechanism: str, m_park: float, poll_script: str) -> dict:
     With the mechanism off the episode carries the mechanism only: the launch then
     runs handover_baseline.py, which knows none of the other two.
     """
+    if mechanism not in MECHANISMS:
+        raise ValueError(f"--mechanism must be one of {MECHANISMS}, got {mechanism!r}")
     if mechanism == MECHANISM_OFF:
         if m_park or poll_script:
-            raise ValueError("--m-park and --poll-script need --mechanism P-M")
+            raise ValueError("--m-park and --poll-script need a mechanism other than off")
         return {"mechanism": MECHANISM_OFF}
     if m_park < 0.0:
         raise ValueError(f"--m-park must not be negative, got {m_park}")
+    if poll_script and mechanism not in MONITOR_MECHANISMS:
+        raise ValueError(f"--poll-script needs a mechanism with the monitor "
+                         f"{MONITOR_MECHANISMS}, got {mechanism}")
     if poll_script:
         try:
             json.loads(poll_script)
@@ -462,10 +516,13 @@ def launch_arguments(episode: dict, results_file: Path, use_nav: bool) -> list[s
         contract = [f"mechanism:={episode['mechanism']}", f"m_park:={episode['m_park']:g}"]
         if episode.get("poll_script"):
             contract.append(f"poll_script:={episode['poll_script']}")
+    # R026: the exogenous turn, only when set (unset is the launch's default, the old trigger).
+    turn_at = episode.get("facing_change_at", FACING_CHANGE_AT_UNSET)
+    turn = [f"facing_change_at:={turn_at:g}"] if turn_at >= 0.0 else []
     return ["execute:=true", f"use_nav:={_literal(use_nav)}",
             *(f"{key}:={_literal(episode[key])}" for key in keys),
             f"occupied:={_literal(bool(episode.get('occupied', False)))}", *phase, *policy,
-            *contract, f"results_file:={results_file}"]
+            *contract, *turn, f"results_file:={results_file}"]
 
 
 def bringup_command(use_nav: bool) -> list[str]:
@@ -646,7 +703,8 @@ def episode_row(episode: dict, outcome: str) -> dict:
         occupied=bool(episode.get("occupied", False)),
         policy=policy_label(episode.get("policy_weights") or ""),
         mechanism=episode.get("mechanism", MECHANISM_OFF),
-        m_park=float(episode.get("m_park", 0.0)))
+        m_park=float(episode.get("m_park", 0.0)),
+        turn_offset_sec=_turn_offset(episode))
     row = recorder.EpisodeMetrics(recorder.core.default_config()).row(info)
     return {**row, "outcome": outcome}
 
@@ -893,7 +951,17 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--resume", action="store_true",
                         help="skip episodes the results file already finishes")
     parser.add_argument("--dry-run", action="store_true", help="print the commands only")
+    parser.add_argument("--list", action="store_true",
+                        help="print each episode's key, seed and label, then the count of "
+                             "unique keys; runs nothing")
     return parser
+
+
+def listing(episodes: list[dict]) -> list[str]:
+    """One line per episode (its key as in the log names, its seed, its label), then a count."""
+    lines = [f"{log_tag(e)}\t{e['seed']}\t{e['label']}" for e in episodes]
+    keys = {(e["episode_id"], e.get("repetition", 0)) for e in episodes}
+    return [*lines, f"# {len(episodes)} episodes, {len(keys)} unique keys (episode, repetition)"]
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -914,13 +982,24 @@ def main(argv: Optional[list[str]] = None) -> int:
         contract = contract_settings(args.mechanism, args.m_park, args.poll_script)
     except ValueError as error:  # before any episode
         raise SystemExit(str(error)) from error
-    if args.set in SCRIPTED_SETS and (contract["mechanism"] == MECHANISM_OFF
+    if args.set in SCRIPTED_SETS and (contract["mechanism"] != MECHANISM_MONITOR
                                       or args.poll_script):
-        raise SystemExit(f"--set {args.set} needs --mechanism P-M and no --poll-script "
-                         "(its episodes carry their own)")
-    episodes = select_episodes(args.set, args.seed, args.repetitions, args.rule_version,
-                               args.scan_check, args.only, args.occupied, weights, contract)
+        raise SystemExit(f"--set {args.set} needs --mechanism {MECHANISM_MONITOR} and no "
+                         "--poll-script (its episodes carry their own)")
+    whole = sorted(set(args.repetitions)) == [0, *TRANSFER_REPETITIONS]
+    if args.set == "transfer" and args.only is None and not whole:
+        raise SystemExit("--set transfer runs all 58 episodes: give --repetitions 0 1 2 3 "
+                         "(or --only for chosen episodes)")
+    try:
+        episodes = select_episodes(args.set, args.seed, args.repetitions, args.rule_version,
+                                   args.scan_check, args.only, args.occupied, weights, contract)
+    except ValueError as error:  # before any episode
+        raise SystemExit(str(error)) from error
     out = args.out.expanduser()
+    if args.list:
+        for line in listing(episodes):
+            print(line)
+        return 0
     if args.dry_run:
         for episode in episodes:
             print(f"# {log_tag(episode)}: {episode['label']}")

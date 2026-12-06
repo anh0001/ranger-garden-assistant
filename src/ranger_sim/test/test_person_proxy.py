@@ -633,8 +633,63 @@ def test_the_node_passes_the_baseline_phase_to_the_injector(make_node):
         PERSON_XY[0] + 0.3)
 
 
+# ---- Stage 4: the exogenous turn in Gazebo (refine-logs/R026_PRESTATED.md, item 1) -----------
+
+
+def _facing(msg):
+    q = msg.pose.orientation
+    return 2.0 * math.atan2(q.z, q.w)
+
+
+def test_the_node_turns_the_person_facing_change_at_after_away_ended(make_node):
+    sim = make_node(facing_yaw=0.0, facing_change=0.8, facing_change_at=1.0)
+    sim.odom(FAR)
+    sim.node._on_phase(String(data="AWAY"))
+    sim.tick(10)  # during AWAY: no turn, however long it lasts
+    sim.node._on_phase(String(data="TRANSIT"))
+    sim.tick(21)  # AWAY ended at the first of these ticks; the turn 1.0 s (20 ticks) later
+
+    facings = [_facing(m) for m in sim.topic(person.GROUND_TRUTH, "body_pose")]
+    assert facings[:30] == pytest.approx([0.0] * 30)
+    assert facings[30] == pytest.approx(0.8)
+
+
+def test_the_exogenous_turn_does_not_need_the_robot_near_or_still(make_node):
+    sim = make_node(facing_yaw=0.0, facing_change=0.8, facing_change_at=0.0)
+    sim.odom(FAR, speed=0.5)
+    sim.node._on_phase(String(data="AWAY"))
+    sim.tick()
+    sim.node._on_phase(String(data="TRANSIT"))
+    sim.tick()
+
+    assert _facing(sim.topic(person.GROUND_TRUTH, "body_pose")[-1]) == pytest.approx(0.8)
+
+
+@pytest.mark.parametrize("given, expected", [(None, None), (-1.0, None), (0.0, 0.0),
+                                             (36.7, 36.7)])
+def test_facing_change_at_is_unset_by_default_or_when_negative(make_node, given, expected):
+    sim = make_node() if given is None else make_node(facing_change_at=given)
+
+    assert sim.node._settings.facing_change_at == expected
+
+
+def test_without_facing_change_at_the_phase_moves_no_turn(make_node):
+    # The old trigger: 1.0 s after the robot first stood still nearby, whatever the phase.
+    sim = make_node(facing_yaw=0.0, facing_change=0.8)
+    sim.odom(FAR)
+    sim.node._on_phase(String(data="AWAY"))
+    sim.tick(5)
+    sim.node._on_phase(String(data="TRANSIT"))
+    sim.tick(40)
+
+    facings = [_facing(m) for m in sim.topic(person.GROUND_TRUTH, "body_pose")]
+    assert facings == pytest.approx([0.0] * 45)
+
+
 @pytest.mark.parametrize("name, value", [("fault_phase", "DONE: handover"),
-                                         ("fault_phase", "approach"), ("bias_ramp_sec", -0.1)])
+                                         ("fault_phase", "approach"), ("bias_ramp_sec", -0.1),
+                                         ("facing_change_at", math.nan),
+                                         ("facing_change_at", math.inf)])
 def test_bad_late_fault_parameters_fail_at_start(make_node, name, value):
     with pytest.raises(ValueError, match=name):
         make_node(**{name: value})

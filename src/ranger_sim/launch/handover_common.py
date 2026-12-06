@@ -89,6 +89,9 @@ ARGUMENTS = (
     ("m_park", "0.0", "Stage 4: the contract's park margin (m), written to the row"),
     ("poll_script", "", "Stage 4: JSON overrides of the monitor's poll "
                         "(handover_withdrawal.py; empty: the measured poll)"),
+    ("facing_change_at", "-1.0", "Stage 4: s after the baseline's AWAY ended at which "
+                                 "facing_change comes (the exogenous turn); negative: the "
+                                 "old trigger, 1 s after the robot stood still nearby"),
 )
 HAND_SIDES = ("left", "right")
 # (name, default, choices, description); `rule_version:=1 scan_check:=off` is Stage 0.
@@ -97,8 +100,9 @@ CHOICE_ARGUMENTS = (
      "Rule version of the decisions (handover_rules_v2.py, handover_rules_v3.py)"),
     ("scan_check", "enforce", ["off", "observe", "enforce"],
      "handover_safety's check of /scan against the measured person"),
-    ("mechanism", "off", ["off", "P-M"],
-     "Stage 4: off runs handover_baseline.py, P-M runs handover_withdrawal.py (the monitor)"),
+    ("mechanism", "off", ["off", "P0", "P-A", "P-M", "P-AM"],
+     "Stage 4: off runs handover_baseline.py; P0, P-A, P-M, P-AM run handover_withdrawal.py "
+     "(the contract: protocol, admission, monitor)"),
 )
 
 
@@ -189,6 +193,7 @@ def person_node(scene, use_sim_time) -> Node:
             "use_sim_time": use_sim_time,
             "person_x": _float("person_x"), "person_y": _float("person_y"),
             **_episode_parameters(),
+            "facing_change_at": _float("facing_change_at"),
             "world_name": ParameterValue(world_name(scene), value_type=str),
             "object_name": scenes.from_scene(scene, "object_name", str),
         }],
@@ -273,6 +278,7 @@ def recorder_node(scene, use_sim_time) -> Node:
             "policy_weights": _typed("policy_weights", str),
             "mechanism": _typed("mechanism", str),
             "m_park": _float("m_park"),
+            "facing_change_at": _float("facing_change_at"),  # the row's turn_offset_sec
             "object_name": scenes.from_scene(scene, "object_name", str),
         }],
     )
