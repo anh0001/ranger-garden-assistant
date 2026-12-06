@@ -347,6 +347,26 @@ def test_a_take_in_time_releases_under_the_monitor(driven):
     assert log.phases[-1] == "DONE: handover"
 
 
+def test_a_valid_watched_delivery_keeps_its_poll_count(driven):
+    # A delivery the monitor finds valid leaves no event: the count shows that it polled.
+    node, log, _ = driven(world=_World(take_after=3.0))
+
+    assert node.run()
+
+    assert log.events == [] and len(node.poll_counts) == 1
+    assert node.poll_counts[0] >= int(REACH_SEC / wd.POLL_SEC) - 1  # 20 Hz through the reach
+
+
+def test_after_a_return_each_delivery_keeps_its_own_poll_count(driven):
+    node, _, _ = driven([_valid_false(1.0)], mechanism="P-AM", rule_version=2)
+
+    assert node.run()
+
+    first, second = node.poll_counts
+    assert 1 <= first <= int(1.0 / wd.POLL_SEC) + 2  # up to the request at 1 s
+    assert second >= int(REACH_SEC / wd.POLL_SEC) - 1
+
+
 def test_a_hard_layer_stop_keeps_the_monitor_out(driven):
     node, log, _ = driven([_valid_false(1.0)])
     node._safety_state = "STOP: person within the stop distance"

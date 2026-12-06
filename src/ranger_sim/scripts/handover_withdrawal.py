@@ -206,6 +206,9 @@ class HandoverWithdrawal(base.HandoverBaseline):
         self._blocked = False  # the last wait point's delivery was refused by the admission
         self._options: tuple = ()  # the free standoffs of the last choice
         self._deliveries = 0  # deliveries under the monitor; poll_script holds in the first
+        # The polls of each watched delivery, logged at its end: a delivery the monitor
+        # finds valid leaves no event, so the count is the record that it polled.
+        self.poll_counts: list[int] = []
 
     # ---- what the node knows of itself --------------------------------------------------
     def switch_arm(self, stream: bool, strict: bool = True) -> bool:
@@ -278,6 +281,7 @@ class HandoverWithdrawal(base.HandoverBaseline):
         """Poll during the reach and the wait for the take; _Invalidated when ACTIVE ends."""
         if not self._watch or not self._due():
             return
+        self.poll_counts[-1] += 1
         state, actions = cc.step(self._monitor, self._measure())
         if state != self._monitor:
             self._monitor, self._pending = state, actions
@@ -505,6 +509,7 @@ class HandoverWithdrawal(base.HandoverBaseline):
         self._clocks = {CLOCK_DELIVERY: self._clock_sec()}
         self._reach_origin = self._tcp_in_odom()  # where the tool is before the reach
         self._requests, self._watch = 0, True
+        self.poll_counts.append(0)
         try:
             return super()._deliver_and_release(episode, answer)
         except _Invalidated:
@@ -512,6 +517,8 @@ class HandoverWithdrawal(base.HandoverBaseline):
             return self._continue(episode)
         finally:
             self._watch, self._governor_scale = False, None
+            self.get_logger().info(
+                f"monitor: {self.poll_counts[-1]} polls in delivery {self._deliveries}")
 
     def _retreat(self, episode, plan) -> None:
         if not self._returned:
