@@ -1,0 +1,72 @@
+============================= test session starts ==============================
+platform linux -- Python 3.10.12, pytest-8.4.2, pluggy-1.6.0 -- /usr/bin/python3
+rootdir: /home/anhar/codes/ranger-garden-assistant
+plugins: launch-testing-ros-0.19.9, ament-lint-0.12.12, ament-copyright-0.12.12, ament-flake8-0.12.12, ament-pep257-0.12.12, ament-xmllint-0.12.12, launch-testing-1.0.9, anyio-4.11.0, cov-7.0.0, dash-3.2.0, typeguard-4.5.1, colcon-core-0.19.0
+collecting ... collected 59 items
+
+src/ranger_sim/test/test_pick_place_scenes.py::test_the_helper_reads_the_package_scenes_file PASSED [  1%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_garden_is_a_scene PASSED [  3%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_every_scene_has_the_required_keys[garden] PASSED [  5%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_every_scene_has_the_required_keys[small_house] PASSED [  6%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_world_files_and_rigs_exist[garden] PASSED [  8%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_world_files_and_rigs_exist[small_house] PASSED [ 10%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_world_name_matches_the_sdf[garden] PASSED [ 11%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_world_name_matches_the_sdf[small_house] PASSED [ 13%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_objects_are_graspable[garden] PASSED [ 15%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_objects_are_graspable[small_house] PASSED [ 16%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_numbers_are_floats[garden] PASSED [ 18%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_numbers_are_floats[small_house] PASSED [ 20%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_place_pose_and_route_are_base_poses[garden] PASSED [ 22%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_place_pose_and_route_are_base_poses[small_house] PASSED [ 23%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_place_surface_is_a_world_model[garden] PASSED [ 25%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_place_surface_is_a_world_model[small_house] PASSED [ 27%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_scene_without_a_required_key[rig_file] PASSED [ 28%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_scene_without_a_required_key[place_route] PASSED [ 30%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_scene_without_a_required_key[grasp_tcp] PASSED [ 32%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_scene_without_a_required_key[hover_tcp] PASSED [ 33%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_scene_without_a_required_key[mpc_base_box] PASSED [ 35%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_bad_tcp_or_base_box[tcp-short] PASSED [ 37%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_bad_tcp_or_base_box[tcp-int] PASSED [ 38%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_bad_tcp_or_base_box[tcp-string] PASSED [ 40%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_bad_tcp_or_base_box[box-short] PASSED [ 42%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_bad_tcp_or_base_box[box-int] PASSED [ 44%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_bad_tcp_or_base_box[box-inverted] PASSED [ 45%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_bad_tcp_or_base_box[box-past-the-approach] PASSED [ 47%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_bad_tcp_or_base_box[tcp-nan] PASSED [ 49%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_optional_place_waypoints_are_six_floats[garden] PASSED [ 50%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_optional_place_waypoints_are_six_floats[small_house] PASSED [ 52%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_the_shipped_scenes_cover_both_place_waypoint_cases PASSED [ 54%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_bad_optional_waypoint[five] PASSED [ 55%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_bad_optional_waypoint[int] PASSED [ 57%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_load_scenes_rejects_a_bad_optional_waypoint[string] PASSED [ 59%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_value_reads_the_named_scene PASSED [ 61%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_value_prefers_a_non_empty_override PASSED [ 62%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_value_formats_joint_lists_as_yaml PASSED [ 64%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_unknown_scene_is_an_error PASSED [ 66%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_value_falls_back_for_an_optional_key PASSED [ 67%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_value_reads_an_optional_key_the_scene_has PASSED [ 69%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_scene_value_of_an_unknown_key_is_an_error PASSED [ 71%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_demo_launches_pass_every_scene_parameter[pick_place_demo.launch.py] PASSED [ 72%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_demo_launches_pass_every_scene_parameter[record_pick_place_video.launch.py] PASSED [ 74%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_from_scene_types_the_parameter PASSED [ 76%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_sim_bringup_takes_its_world_from_the_scene[garden] PASSED [ 77%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_sim_bringup_takes_its_world_from_the_scene[small_house] PASSED [ 79%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_sim_bringup_defaults_to_the_small_house PASSED [ 81%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_gazebo_launch_defaults_to_the_small_house_world PASSED [ 83%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_spawn_robot_defaults_to_the_small_house_world_name PASSED [ 84%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_explicit_world_arguments_override_the_scene PASSED [ 86%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_from_scene_takes_the_launch_argument_of_the_same_name PASSED [ 88%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_unresolved_model_uris_lists_missing_models PASSED [ 89%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_unresolved_model_uris_follows_the_models_a_world_includes PASSED [ 91%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_a_model_file_must_exist_not_just_its_directory PASSED [ 93%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_the_small_house_without_fetched_assets_misses_the_scans_too PASSED [ 94%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_garden_world_needs_no_extra_models PASSED [ 96%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_gazebo_launch_refuses_a_world_with_missing_models PASSED [ 98%]
+src/ranger_sim/test/test_pick_place_scenes.py::test_gazebo_launch_puts_the_package_models_on_the_resource_path PASSED [100%]
+
+=============================== warnings summary ===============================
+../../../../opt/ros/humble/local/lib/python3.10/dist-packages/xacro/__init__.py:116
+  Warning: private variables, such as '_ConstructUnits__ConstructUnitsValue', will be normal attributes in 3.11
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 59 passed, 1 warning in 3.20s =========================
