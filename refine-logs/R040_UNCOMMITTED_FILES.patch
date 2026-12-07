@@ -1,0 +1,87 @@
+diff --git a/src/ranger_sim/launch/gazebo.launch.py b/src/ranger_sim/launch/gazebo.launch.py
+index 4c9c5ab..23e772f 100644
+--- a/src/ranger_sim/launch/gazebo.launch.py
++++ b/src/ranger_sim/launch/gazebo.launch.py
+@@ -147,10 +147,13 @@ def generate_launch_description():
+     return LaunchDescription([
+         DeclareLaunchArgument(
+             "world",
++            # The small_house scene of config/pick_place_scenes.yaml, the
++            # default of sim_bringup (spawn_robot's world_name matches it).
+             default_value=PathJoinSubstitution([
+-                FindPackageShare("ranger_sim"), "worlds", "garden_world.sdf"
++                FindPackageShare("ranger_sim"), "worlds", "small_house_world.sdf"
+             ]),
+-            description="Path to the SDF world file.",
++            description="Path to the SDF world file (default: the small house, "
++                        "which needs the fetched assets; garden_world.sdf needs none).",
+         ),
+         DeclareLaunchArgument(
+             "headless",
+diff --git a/src/ranger_sim/launch/spawn_robot.launch.py b/src/ranger_sim/launch/spawn_robot.launch.py
+index 0ea953b..76ea13f 100644
+--- a/src/ranger_sim/launch/spawn_robot.launch.py
++++ b/src/ranger_sim/launch/spawn_robot.launch.py
+@@ -53,8 +53,9 @@ def generate_launch_description():
+         DeclareLaunchArgument("use_sim_time", default_value="true"),
+         DeclareLaunchArgument(
+             "world_name",
+-            default_value="garden_world",
+-            description="<world name> inside the loaded SDF (for /world/<name>/... services).",
++            default_value="small_house",
++            description="<world name> inside the loaded SDF (for /world/<name>/... services); "
++                        "the default is that of gazebo.launch.py's default world.",
+         ),
+         DeclareLaunchArgument(
+             "grasp_detach_timeout",
+diff --git a/src/ranger_sim/test/test_pick_place_scenes.py b/src/ranger_sim/test/test_pick_place_scenes.py
+index 6ff0b5b..1078d1a 100644
+--- a/src/ranger_sim/test/test_pick_place_scenes.py
++++ b/src/ranger_sim/test/test_pick_place_scenes.py
+@@ -262,9 +262,9 @@ def test_from_scene_types_the_parameter():
+     assert all(isinstance(v, float) for v in route.evaluate(context))
+ 
+ 
+-def _bringup_configuration(**given):
+-    """Launch configuration after sim_bringup's arguments, given `given` on the command line."""
+-    module = _load("sim_bringup_launch", PKG / "launch" / "sim_bringup.launch.py")
++def _launch_configuration(launch_name, **given):
++    """Launch configuration after `launch_name`'s arguments, given `given` on the command line."""
++    module = _load(launch_name.replace(".", "_"), PKG / "launch" / launch_name)
+     context = _context(**given)
+     for entity in module.generate_launch_description().entities:
+         if isinstance(entity, DeclareLaunchArgument):
+@@ -272,6 +272,10 @@ def _bringup_configuration(**given):
+     return context.launch_configurations
+ 
+ 
++def _bringup_configuration(**given):
++    return _launch_configuration("sim_bringup.launch.py", **given)
++
++
+ @pytest.mark.parametrize("name", sorted(SCENES))
+ def test_sim_bringup_takes_its_world_from_the_scene(name):
+     configuration = _bringup_configuration(scene=name)
+@@ -285,6 +289,22 @@ def test_sim_bringup_defaults_to_the_small_house():
+     assert _bringup_configuration()["world_name"] == SCENES["small_house"]["world_name"]
+ 
+ 
++def test_gazebo_launch_defaults_to_the_small_house_world():
++    # Launched on its own, gazebo.launch.py opens the same world as sim_bringup.
++    world = Path(_launch_configuration("gazebo.launch.py")["world"])
++
++    assert world.name == SCENES["small_house"]["world_file"]
++    assert world.is_file()
++
++
++def test_spawn_robot_defaults_to_the_small_house_world_name():
++    # world_name addresses /world/<name>/... services: it must match the
++    # world gazebo.launch.py opens by default.
++    configuration = _launch_configuration("spawn_robot.launch.py")
++
++    assert configuration["world_name"] == SCENES["small_house"]["world_name"]
++
++
+ def test_explicit_world_arguments_override_the_scene():
+     configuration = _bringup_configuration(scene="small_house", world="/x/y.sdf", world_name="w")
+ 
