@@ -262,14 +262,18 @@ def test_from_scene_types_the_parameter():
     assert all(isinstance(v, float) for v in route.evaluate(context))
 
 
-def _bringup_configuration(**given):
-    """Launch configuration after sim_bringup's arguments, given `given` on the command line."""
-    module = _load("sim_bringup_launch", PKG / "launch" / "sim_bringup.launch.py")
+def _launch_configuration(launch_name, **given):
+    """Launch configuration after `launch_name`'s arguments, given `given` on the command line."""
+    module = _load(launch_name.replace(".", "_"), PKG / "launch" / launch_name)
     context = _context(**given)
     for entity in module.generate_launch_description().entities:
         if isinstance(entity, DeclareLaunchArgument):
             entity.execute(context)  # in declaration order, like `ros2 launch`
     return context.launch_configurations
+
+
+def _bringup_configuration(**given):
+    return _launch_configuration("sim_bringup.launch.py", **given)
 
 
 @pytest.mark.parametrize("name", sorted(SCENES))
@@ -283,6 +287,22 @@ def test_sim_bringup_takes_its_world_from_the_scene(name):
 
 def test_sim_bringup_defaults_to_the_small_house():
     assert _bringup_configuration()["world_name"] == SCENES["small_house"]["world_name"]
+
+
+def test_gazebo_launch_defaults_to_the_small_house_world():
+    # Launched on its own, gazebo.launch.py opens the same world as sim_bringup.
+    world = Path(_launch_configuration("gazebo.launch.py")["world"])
+
+    assert world.name == SCENES["small_house"]["world_file"]
+    assert world.is_file()
+
+
+def test_spawn_robot_defaults_to_the_small_house_world_name():
+    # world_name addresses /world/<name>/... services: it must match the
+    # world gazebo.launch.py opens by default.
+    configuration = _launch_configuration("spawn_robot.launch.py")
+
+    assert configuration["world_name"] == SCENES["small_house"]["world_name"]
 
 
 def test_explicit_world_arguments_override_the_scene():

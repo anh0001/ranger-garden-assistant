@@ -147,10 +147,13 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
             "world",
+            # The small_house scene of config/pick_place_scenes.yaml, the
+            # default of sim_bringup (spawn_robot's world_name matches it).
             default_value=PathJoinSubstitution([
-                FindPackageShare("ranger_sim"), "worlds", "garden_world.sdf"
+                FindPackageShare("ranger_sim"), "worlds", "small_house_world.sdf"
             ]),
-            description="Path to the SDF world file.",
+            description="Path to the SDF world file (default: the small house, "
+                        "which needs the fetched assets; garden_world.sdf needs none).",
         ),
         DeclareLaunchArgument(
             "headless",

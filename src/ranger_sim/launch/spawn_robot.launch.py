@@ -53,8 +53,9 @@ def generate_launch_description():
         DeclareLaunchArgument("use_sim_time", default_value="true"),
         DeclareLaunchArgument(
             "world_name",
-            default_value="garden_world",
-            description="<world name> inside the loaded SDF (for /world/<name>/... services).",
+            default_value="small_house",
+            description="<world name> inside the loaded SDF (for /world/<name>/... services); "
+                        "the default is that of gazebo.launch.py's default world.",
         ),
         DeclareLaunchArgument(
             "grasp_detach_timeout",
