@@ -51,8 +51,9 @@ Notes per section:
 - **Section 3** must state the protocol's own exceptions as the notes do: the calibration check
   was not blind (`R010A_PRESTATED`), and a test incident played episode 0 of the sets before
   they were opened (`R014_PRESTATED`, `R021_FROZEN`, `R021A_AMENDMENT`). It must also say that
-  the order of notes and runs rests on local commit order and checksums; the public push is
-  dated 2026-12-08 and proves nothing earlier.
+  the order of notes and runs rests on local commit order and checksums, and the pushes to the
+  public remote are as `R050_SECTION3_SOURCES.md` section 6 records them (the notes governing
+  the confirmation and the transfer were public only after their runs).
 - **Section 4** names each gate with what it removed: G0 and G0b removed any claim that the
   withdrawal works beyond one episode under deviation D1; the failed calibration removed every
   `[kin]` claim about the withdrawal; Part A's stop (a stop rule, not a failed gate) removed any
@@ -62,7 +63,7 @@ Notes per section:
   whoever writes it: the policy re-chooses on set C; for a static person its window is
   unchanged, with a positive turn it is longer; the cause is not known.
 
-## Figures (to be drawn under R046, rule 2; nothing drawn yet)
+## Figures (drawn 2026-12-08 under R046, rule 2: `R049_FIGURES_NOTE.md`, its addendum, `R049_fig1_protocol.py`, `R049_fig2_bands.py`)
 
 - **Figure 1, the protocol as a timeline.** Each pre-stated note, gate and reading in order,
   marked passed, failed, stopped, not exercised or not run: G0, G0b, D1, the calibration and
@@ -88,7 +89,7 @@ each supports, and the works not used. This table only places them.
 | 2, 7, 8 | Torta et al. 2012 | the 70-degree limit's origin; described only as what that study tested |
 | 2 | Meng et al. 2024; He et al. 2022 | the two sentences fixed in the addendum's section 2; no "no prior work" sentence after them |
 | 7 | Dautenhahn et al. 2006; Koay et al. 2007 (a symposium paper); Koay et al. 2014 | the paragraph fixed in the addendum's section 3; the metric is "time outside the ±70° proxy", never discomfort |
-| 3 | none yet | sources on pre-stated analysis are a separate dated note with its own search record; the note never says the project was pre-registered |
+| 3 | Nosek et al. 2018; van Miltenburg et al. 2021; Henderson et al. 2018 | background only, with the sentences fixed in `R050_SECTION3_SOURCES.md`; the note never says the project was pre-registered |
 | 1, 4, 5, 6 | none | |
 
 Not used: Walters et al. 2007 (full text not obtained); Alshiekh et al. 2018 and Könighofer et
