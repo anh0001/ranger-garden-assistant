@@ -56,3 +56,7 @@ qtcreator-*
 
 # Catkin custom files
 CATKIN_IGNORE
+
+# BMad (local installation and generated output)
+_bmad/
+_bmad-output/
