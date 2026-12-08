@@ -19,13 +19,17 @@ preference; "novel", "first", "safe"; any human-participant or physical-robot wo
 
 ## Contribution, in one sentence (draft)
 
-A simulation-only study of robot-to-human handover was run under a pre-stated protocol; the
-protocol's gates removed each stronger claim before it was printed, and what remains is that a
-frozen learned standoff policy delivers sooner than hand-written rules while the commitment
-contract built for it was not shown to be needed.
+Under a pre-stated protocol in simulation only, a frozen learned standoff policy met the locked
+primary against rule 2 (time outside the limit −24.3 s on the turning set and −6.9 s on the
+mixed set, kinematic, five seeds), while the commitment contract built for it was not shown to
+be needed and its monitor was never exercised.
 
-Every clause of that sentence must be checked against the ledger at the audit (R046, rule 4).
-"Delivers sooner" rests on post hoc sentence 11 and must be labelled so where it is expanded.
+This is the tribunal's headline with the locked primary put first. The delivery-window figures
+(−28.2 s and −11.8 s, sentence 11) may stand beside it, labelled descriptive and post hoc, never
+in its place. The comparison is with rule 2 only: nothing here says "the rules" (sentence 13).
+The sentence does not say the protocol caught every stronger claim; the protocol has its own
+disclosed exceptions (section 3). Every clause is checked against the ledger at the audit
+(R046, rule 4).
 
 ## Sections
 
@@ -34,10 +38,10 @@ study inside it.
 
 | # | Section | Ledger sentences | Kind of what is printed | Figure |
 |---|---|---|---|---|
-| 1 | What was proposed and what is reported instead | 4, 8 (stated up front, no result numbers) | confirmatory | |
+| 1 | What was proposed and what is reported instead | 4, 8 (stated up front, no result numbers) | confirmatory (4 also amendment) | |
 | 2 | Setting and scope | 14, 16; "everything is simulation with a scripted person" | limit | |
 | 3 | The protocol: pre-stated notes, checksums, play-once sets, stop rules, disclosed exceptions | none; drawn from the tracker and the notes named in `README.md` | description of method | Figure 1 |
-| 4 | Gates that failed and what each removed | 7, 9, 8 | confirmatory | |
+| 4 | Gates that failed, a run that stopped, a run not played, and what each removed | 7, 9, 8, 14 | confirmatory; 14 a limit | |
 | 5 | What the confirmation showed | 1, 2, 3; sentence 4 in the same paragraph as 1 and 2 | confirmatory (4 also amendment) | |
 | 6 | The Gazebo reproduction and its scope | 5 (with its scope), 6, 7, 10; 5 never without 6 and 10 | confirmatory (5, 7), post hoc (6, 10) | |
 | 7 | What the measure measures | 11, 12, 13, 15 (corrected), 16 | post hoc, labelled descriptive; 16 a limit | Figure 2 |
@@ -52,8 +56,9 @@ Notes per section:
   dated 2026-12-08 and proves nothing earlier.
 - **Section 4** names each gate with what it removed: G0 and G0b removed any claim that the
   withdrawal works beyond one episode under deviation D1; the failed calibration removed every
-  `[kin]` claim about the withdrawal; Part A's stop removed any statement about the selected
-  method in Gazebo; R041's withdrawal removed any statement about the turn's side.
+  `[kin]` claim about the withdrawal; Part A's stop (a stop rule, not a failed gate) removed any
+  statement about the selected method in Gazebo; R041 was not run (`R042_NOTE.md`), which
+  leaves the turn's side untested (sentence 14).
 - **Section 7** needs the closing note's section 3 and the addendum's section 1 re-read by
   whoever writes it: the policy re-chooses on set C; for a static person its window is
   unchanged, with a positive turn it is longer; the cause is not known.
@@ -63,7 +68,8 @@ Notes per section:
 - **Figure 1, the protocol as a timeline.** Each pre-stated note, gate and reading in order,
   marked passed, failed, stopped, not exercised or not run: G0, G0b, D1, the calibration and
   its correction, selection on D, the freeze, C and C_turn and the bands, Part A's stop, Part B,
-  R041 not run. Source: the tracker and the closing note's section 1. No result rows.
+  R041 not run. Source: the tracker and the closing note's section 1 as relabelled by the addendum's
+  section 2 (R009, R010a, R036). No result rows.
 - **Figure 2, the breakdown by initial-facing band, `[kin]`, five seeds.** Time outside the
   limit beside delivery window and share outside, the policy against rules 2, 3 and 4. The
   locked primary is marked pre-stated; the rest is marked post hoc. Source:
@@ -81,9 +87,9 @@ record before use, or not used.
 | Section | Needs | State in `R039_CITATION_CHECK.md` |
 |---|---|---|
 | 2, 7, 8 | Torta et al. 2012 (the 70-degree limit's origin) | verified; describe it only as what that study tested |
-| 2, 8 | work on approach direction for seated people (Dautenhahn et al. 2006; Walters et al. 2007; Koay et al. 2007; Koay et al. 2014) | three read as abstracts only (2006, both 2007); Koay 2014 in full text; say "task-dependent and unsettled", no more, and call the metric "time outside the ±70° proxy", never discomfort |
+| 2, 8 | work on approach direction for seated people (Dautenhahn et al. 2006; Walters et al. 2007; Koay et al. 2007; Koay et al. 2014) | three read as abstracts only (2006, both 2007; peer-review status of Koay 2007 not established); Koay 2014 in full text; say "task-dependent and unsettled", no more, and call the metric "time outside the ±70° proxy", never discomfort |
 | 1, 4 | the commitment and option-termination background (Sutton, Precup and Singh 1999; Fox and Long 2003) | verified; needed only as far as section 1 describes what was proposed |
-| 1, 4 | shielding (Könighofer et al. 2025; Alshiekh et al. 2018) | 2025 review verified; **Alshiekh 2018 pages not verified**. Needed only if section 1 keeps a sentence on shielding; otherwise struck |
+| 1, 4 | shielding (Könighofer et al. 2025; Alshiekh et al. 2018) | 2025 review verified for identity and content only (whether it was externally refereed is not established); **Alshiekh 2018 pages not verified**. Needed only if section 1 keeps a sentence on shielding; otherwise struck |
 | 1 | Meng et al. 2024; He et al. 2022 | support the reviewer's wording only in part: rewrite the sentence down to what each supports, or strike |
 | 3 | sources on pre-registration or pre-stated analysis in robotics or machine learning | **not searched yet**; the note's own framing needs them |
 
