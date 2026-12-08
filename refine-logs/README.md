@@ -36,7 +36,14 @@ Two simulators are used: a kinematic one, written `[kin]`, and Gazebo, written `
   - `R041_PRESTATED_DRAFT.md` is a draft that was never frozen and never run. See
     `R042_NOTE.md`.
   - `METHODS_NOTE_OUTLINE.md` is the outline of a methods note, written under
-    `R046_WRITING_PROTOCOL.md`. It is an outline only: no text, figure or new analysis.
+    `R046_WRITING_PROTOCOL.md`. It is an outline only: no text and no new analysis.
+- **For that note** (all checksummed): `R039_ADDENDUM_2026-12-08.md` and
+  `R050_SECTION3_SOURCES.md` say which works may be cited and for what;
+  `R049_FIGURES_NOTE.md`, its addendum and `R049_FIGURES.sha256` cover the two figures and
+  the scripts that draw them (`R049_fig1_protocol.py`, `R049_fig2_bands.py`).
+- **The project was not pre-registered.** Nothing was lodged with a registry or a third party.
+  `R050_SECTION3_SOURCES.md` section 6 records what reached the public remote and when: the
+  notes governing the confirmation and the Gazebo transfer were public only after their runs.
   - `R039_CITATION_CHECK.md` is an unedited, partial citation check. Cite nothing on its word
     alone: `R039_ADDENDUM_2026-12-08.md` (checksummed) says which works a text may cite, in
     which copy each was read, and which are not used.
