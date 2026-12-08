@@ -14,9 +14,13 @@ Two simulators are used: a kinematic one, written `[kin]`, and Gazebo, written `
 
 ## How to read the files
 
-- **Pre-stated notes** were written, checksummed and committed before the data they govern:
-  `G0_PRESTATED`, `G0B_PRESTATED`, `G0B_DEVIATION_D1`, `R010A_PRESTATED`, `R011B_PRESTATED`,
-  `R014_PRESTATED`, `R021_FROZEN`, `R021A_AMENDMENT`, `R026_PRESTATED`, `R026_FOLLOWUP`.
+- **Pre-stated notes** were written, checksummed and committed before the readings they
+  govern: `G0_PRESTATED`, `G0B_PRESTATED`, `G0B_DEVIATION_D1`, `R010A_PRESTATED`,
+  `R011B_PRESTATED`, `R014_PRESTATED`, `R021_FROZEN`, `R021A_AMENDMENT`, `R026_PRESTATED`,
+  `R026_FOLLOWUP`. Each discloses its own exceptions, and two matter to a reader:
+  `R010A_PRESTATED` says its calibration check was not blind, and `R014_PRESTATED` discloses a
+  test incident that played episode 0 of the sets before they were opened (taken up again in
+  `R021_FROZEN` and `R021A_AMENDMENT`).
 - **Dated notes written after results** are also checksummed: `R040_NOTE`, `R042_NOTE`,
   `R043_CLOSING_NOTE`, `R044_ARCHIVE_NOTE`, and the addenda of R043 and R044. What they report
   is descriptive or post hoc, and they say so.
@@ -39,8 +43,9 @@ These are results and stay in the record.
 - The kinematic calibration of the withdrawal failed, and its correction did not pass. There is
   no `[kin]` claim about the withdrawal.
 - Part A of the Gazebo comparison was stopped by its own pre-stated rule (too many void
-  episodes in one run) before anything was read. Its two runs are unread and sealed
-  (`R044_ARCHIVE_NOTE.md`).
+  episodes in one run) before anything was read. Two of its runs, R028 and R029, are unread
+  and sealed (`R044_ARCHIVE_NOTE.md`); its third, R027, is shared with Part B and was read
+  there.
 - R041 (a check of the turn's direction) was not run: the scene cannot hold the case it needs
   (`R042_NOTE.md`).
 
