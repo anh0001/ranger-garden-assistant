@@ -1,0 +1,46 @@
+set	reference	band	sign	n	d_outside	d_window	share_policy	share_ref
+C	rule 2 as it is	all	all	462.0	-6.9	-11.8	0.53	0.43
+C	rule 2 as it is	0 to 30	no turn	125.6	-11.9	-23.4	1.0	0.8
+C	rule 2 as it is	0 to 30	positive	27.2	-59.6	-59.2	0.46	0.82
+C	rule 2 as it is	30 to 60	no turn	162.8	0.3	-2.2	0.45	0.33
+C	rule 2 as it is	30 to 60	positive	16.6	-2.8	-6.4	0.34	0.31
+C	rule 2 as it is	30 to 60	negative	9.0	-23.4	-31.5	0.72	0.64
+C	rule 2 as it is	60 to 90	no turn	101.0	1.2	-0.4	0.09	0.04
+C	rule 2 as it is	60 to 90	positive	0.8	1.9	6.4	0.07	0.04
+C	rule 2 as it is	60 to 90	negative	19.0	0.6	-7.1	0.56	0.38
+C	rule 3, P-A	all	all	459.0	-4.2	-10.0	0.53	0.4
+C	rule 3, P-A	0 to 30	no turn	125.6	-10.3	-22.2	1.0	0.79
+C	rule 3, P-A	0 to 30	positive	27.2	-55.8	-55.6	0.46	0.8
+C	rule 3, P-A	30 to 60	no turn	162.8	5.1	0.9	0.45	0.27
+C	rule 3, P-A	30 to 60	positive	15.6	2.7	-3.3	0.32	0.22
+C	rule 3, P-A	30 to 60	negative	9.0	-23.4	-31.5	0.72	0.64
+C	rule 3, P-A	60 to 90	no turn	99.0	1.2	-0.5	0.09	0.04
+C	rule 3, P-A	60 to 90	positive	0.8	1.9	6.4	0.07	0.04
+C	rule 3, P-A	60 to 90	negative	19.0	4.2	-3.4	0.56	0.37
+C	rule 4, P-A	all	all	459.0	-4.5	-10.2	0.53	0.41
+C	rule 4, P-A	0 to 30	no turn	125.6	-10.3	-22.2	1.0	0.79
+C	rule 4, P-A	0 to 30	positive	27.2	-55.8	-55.6	0.46	0.8
+C	rule 4, P-A	30 to 60	no turn	162.8	4.5	0.4	0.45	0.28
+C	rule 4, P-A	30 to 60	positive	15.6	2.7	-3.3	0.32	0.22
+C	rule 4, P-A	30 to 60	negative	9.0	-23.4	-31.5	0.72	0.64
+C	rule 4, P-A	60 to 90	no turn	99.0	1.2	-0.5	0.09	0.04
+C	rule 4, P-A	60 to 90	positive	0.8	1.9	6.4	0.07	0.04
+C	rule 4, P-A	60 to 90	negative	19.0	4.2	-3.4	0.56	0.37
+C_turn	rule 2 as it is	all	all	419.2	-24.3	-28.2	0.46	0.52
+C_turn	rule 2 as it is	0 to 30	positive	174.0	-48.3	-48.3	0.51	0.77
+C_turn	rule 2 as it is	30 to 60	positive	80.4	-12.9	-16.4	0.29	0.32
+C_turn	rule 2 as it is	30 to 60	negative	43.0	-19.0	-28.6	0.65	0.55
+C_turn	rule 2 as it is	60 to 90	positive	2.8	2.4	-5.2	0.15	0.04
+C_turn	rule 2 as it is	60 to 90	negative	119.0	0.3	-7.0	0.43	0.29
+C_turn	rule 3, P-A	all	all	413.2	-20.7	-25.0	0.46	0.49
+C_turn	rule 3, P-A	0 to 30	positive	172.0	-46.5	-46.6	0.51	0.75
+C_turn	rule 3, P-A	30 to 60	positive	76.4	2.1	-3.8	0.27	0.18
+C_turn	rule 3, P-A	30 to 60	negative	43.0	-19.0	-28.6	0.65	0.55
+C_turn	rule 3, P-A	60 to 90	positive	2.8	2.4	-5.2	0.15	0.04
+C_turn	rule 3, P-A	60 to 90	negative	119.0	0.9	-6.6	0.43	0.29
+C_turn	rule 4, P-A	all	all	413.2	-21.2	-25.5	0.46	0.49
+C_turn	rule 4, P-A	0 to 30	positive	172.0	-47.4	-47.3	0.51	0.76
+C_turn	rule 4, P-A	30 to 60	positive	76.4	2.1	-3.8	0.27	0.18
+C_turn	rule 4, P-A	30 to 60	negative	43.0	-19.0	-28.6	0.65	0.55
+C_turn	rule 4, P-A	60 to 90	positive	2.8	2.4	-5.2	0.15	0.04
+C_turn	rule 4, P-A	60 to 90	negative	119.0	0.3	-7.1	0.43	0.29
