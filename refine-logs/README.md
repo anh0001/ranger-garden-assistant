@@ -1,0 +1,73 @@
+# `refine-logs/`: the research record of the handover study (Stage 4)
+
+Written 2026-12-08, after the experiments, as a guide for a reader who lands here first. It
+changes no result and no reading. Where it and a dated note differ, the note is the record.
+
+## What this is
+
+The dated record of a robot-to-human handover study: a learned policy that chooses where the
+robot stands, and a "commitment contract" built around it. **Everything here is simulation
+with a scripted person.** No physical robot and no human participant took part. No paper
+exists yet.
+
+Two simulators are used: a kinematic one, written `[kin]`, and Gazebo, written `[gz]`.
+
+## How to read the files
+
+- **Pre-stated notes** were written, checksummed and committed before the data they govern:
+  `G0_PRESTATED`, `G0B_PRESTATED`, `G0B_DEVIATION_D1`, `R010A_PRESTATED`, `R011B_PRESTATED`,
+  `R014_PRESTATED`, `R021_FROZEN`, `R021A_AMENDMENT`, `R026_PRESTATED`, `R026_FOLLOWUP`.
+- **Dated notes written after results** are also checksummed: `R040_NOTE`, `R042_NOTE`,
+  `R043_CLOSING_NOTE`, `R044_ARCHIVE_NOTE`, and the addenda of R043 and R044. What they report
+  is descriptive or post hoc, and they say so.
+- **A file with a `.sha256` beside it is never edited.** A correction is a new dated file.
+  `R040_NOTE.sha256` does not verify with `sha256sum -c` as written; `R042_NOTE.md` explains
+  why and carries the working check.
+- **Working documents** have no checksum: the plan, the tracker (`EXPERIMENT_TRACKER.md`), the
+  proposal and review rounds, and these two:
+  - `R041_PRESTATED_DRAFT.md` is a draft that was never frozen and never run. See
+    `R042_NOTE.md`.
+  - `R039_CITATION_CHECK.md` is an unedited, partial citation check. One reference's pages are
+    not verified. Cite nothing on its word alone.
+
+## What failed or stopped
+
+These are results and stay in the record.
+
+- The scripted withdrawal gates G0 and G0b failed. One missing episode was later met under a
+  named deviation (D1); G0b stays failed.
+- The kinematic calibration of the withdrawal failed, and its correction did not pass. There is
+  no `[kin]` claim about the withdrawal.
+- Part A of the Gazebo comparison was stopped by its own pre-stated rule (too many void
+  episodes in one run) before anything was read. Its two runs are unread and sealed
+  (`R044_ARCHIVE_NOTE.md`).
+- R041 (a check of the turn's direction) was not run: the scene cannot hold the case it needs
+  (`R042_NOTE.md`).
+
+## What the study did and did not show
+
+- The learned policy met the pre-stated pass rule against hand-written rules in `[kin]`, on
+  five seeds.
+- **The commitment contract was not shown to be needed.** The policy passes without it. Its
+  monitor made no request in the Gazebo transfer runs that were read.
+- **"Transfers in full" is a pre-stated label for meeting a numeric bar, not a description.**
+  It refers to one policy seed against one hand-written rule in Gazebo, and most of the
+  difference comes from the turning episodes of one person configuration with one turn size.
+- **The primary measure is seconds outside a 70-degree geometric limit.** The limit comes from
+  a conversation study with nine seated participants and no handover. It is not a measure of
+  comfort, visibility or preference. The policy's gain in it is about equal to its gain in
+  delivery time: the policy delivers sooner, standing more to the person's side.
+- The gain is concentrated at low initial facings, is absent at high ones, and in one band the
+  policy is worse than two of the rules. Whether it depends on the side the person turns to
+  was not tested and cannot be tested in this scene.
+
+## Before quoting any number
+
+Start from the claims ledger in `R043_CLOSING_NOTE.md`, read with `R043_ADDENDUM.md`. Each
+sentence there is marked confirmatory, amendment, post hoc or limit, with the run it rests on,
+and the note lists what must not be said.
+
+## The raw results
+
+They are not in this repository. `R044_ARCHIVE_NOTE.md` and `R044_ADDENDUM.md` give the
+archives' checksums and a per-file listing (`R044_ARCHIVE_FILES.sha256`).
