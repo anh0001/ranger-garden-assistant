@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """R049, Figure 2: the comparison by initial-facing band, [kin], five seeds.
 
-Rules: refine-logs/R049_FIGURES_NOTE.md. Input: refine-logs/R042_descriptive.md only, whose
+Rules: refine-logs/R049_FIGURES_NOTE.md and R049_FIGURES_ADDENDUM.md. Input: refine-logs/R042_descriptive.md only, whose
 SHA-256 must equal EXPECTED_SHA256 (the value in R042_NOTE.sha256); the script stops otherwise.
 Nothing is recomputed from raw rows and no file under ~/.ros is read. The only arithmetic is
 the mean of the five "pairs per seed" counts.
@@ -41,7 +41,7 @@ STYLE = {  # reference -> (colour, marker, vertical offset inside the band's lin
 POLICY_STYLE = (INK, "D")
 
 
-def read_table():
+def read_table() -> list[dict]:
     data = TABLE.read_bytes()
     found = hashlib.sha256(data).hexdigest()
     if found != EXPECTED_SHA256:
@@ -71,13 +71,13 @@ def read_table():
     return rows
 
 
-def band_label(row):
+def band_label(row: dict) -> str:
     if row["band"] == "all":
         return f"all persons  (n {row['n']:.0f})"
     return f"{row['band'].replace(' to ', '–')}°, {row['sign']}  (n {row['n']:.0f})"
 
 
-def draw(rows):
+def draw(rows: list[dict]) -> None:
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 8.5,
                          "axes.edgecolor": AXIS, "axes.linewidth": 0.8})
     fig, axes = plt.subplots(2, 3, figsize=(11.5, 7.6), gridspec_kw={"wspace": 0.12, "hspace": 0.42})
@@ -144,14 +144,14 @@ def draw(rows):
                bbox_to_anchor=(0.5, 0.045))
     fig.text(0.5, 0.012,
              "[kin], five seeds, mean of seeds, pairs both deciders delivered; frozen policy under P-A at 0. "
-             "Negative = policy shorter. n = mean pairs per seed against rule 2.\nOnly the two 'all persons' values against rule 2 in panel a were pre-stated. "
+             "Negative = policy shorter. n = mean pairs per seed against rule 2.\nThe two 'all persons' values against rule 2 in panel a are the pre-stated primary (ledger sentences 1 and 2). "
              "The by-band split, the delivery window and the share are post hoc, descriptive, with no criterion.",
              ha="center", va="bottom", fontsize=8, color=INK_2)
     fig.subplots_adjust(left=0.19, right=0.985, top=0.92, bottom=0.14)
     fig.savefig(OUT_PNG, dpi=200, metadata={"Software": None})
 
 
-def dump(rows):
+def dump(rows: list[dict]) -> None:
     cols = ["set", "reference", "band", "sign", "n", "d_outside", "d_window", "share_policy", "share_ref"]
     lines = ["\t".join(cols)]
     for x in rows:

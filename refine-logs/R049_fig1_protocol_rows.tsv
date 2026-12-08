@@ -3,11 +3,11 @@ Gate G0: scripted withdrawal	Gazebo	R006 to R010	failed	with G0b: no claim that 
 Gate G0b: the gate repeated	Gazebo	R033, R034	failed	G0b stays failed
 Deviation D1: the one missing episode	Gazebo	R035	met under a deviation	claims resting on it carry the deviation's name
 Calibration of the withdrawal	kinematic	R011	failed	a correction was then pre-stated and tried
-The calibration's correction	kinematic	R011b	failed	"not passed" in the notes' words: no kinematic claim about the withdrawal
-Selection of policy and method on set D	kinematic	R014 to R018	done	the frozen policy under method P-A was selected; it passes under P0 too
+The calibration's correction	kinematic	R011b	not passed	no kinematic claim about the withdrawal
+Selection of policy and method on set D	kinematic	R014 to R018	done	the stage1 policy under method P-A was selected; it passes under P0 too
 Freeze of policy, method, sets and criteria		R021, R021a	done	fixed before sets C and C_turn were opened (one test incident disclosed in the notes)
 Confirmation on C, C_turn and three bands	kinematic	R022 to R024	passed	pass rule met against rule 2; the contract is not shown to be needed
 Transfer, Part A: the selected method	Gazebo	R027 to R029	stopped before reading	nothing is stated about the selected method in Gazebo; two runs stay unread and sealed
-Transfer, Part B: the monitored method	Gazebo	R027, R031, R032	passed	the pre-stated bar was met, for one policy seed and one turning person
+Transfer, Part B: the monitored method	Gazebo	R027, R031, R032	passed	bar met, for one policy seed; the difference is carried by one turning person; the second transfer statement is the same comparison
 The monitor in the transfer runs	Gazebo	R030 Part B	not exercised	no request was made: no claim about the monitor
 Check of the side the person turns to	kinematic	R041	not run	the scene cannot hold the case: the turn's side is not tested and not testable here
