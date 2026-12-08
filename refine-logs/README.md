@@ -22,8 +22,12 @@ Two simulators are used: a kinematic one, written `[kin]`, and Gazebo, written `
   test incident that played episode 0 of the sets before they were opened (taken up again in
   `R021_FROZEN` and `R021A_AMENDMENT`).
 - **Dated notes written after results** are also checksummed: `R040_NOTE`, `R042_NOTE`,
-  `R043_CLOSING_NOTE`, `R044_ARCHIVE_NOTE`, and the addenda of R043 and R044. What they report
-  is descriptive or post hoc, and they say so.
+  `R043_CLOSING_NOTE`, `R044_ARCHIVE_NOTE`, `R045_ARCHIVE_NOTE`, and the addenda of R043 and
+  R044. What they report is descriptive or post hoc, and they say so.
+- **`R046_WRITING_PROTOCOL.md`** (checksummed) fixes the rules for any text written from this
+  record: every number from the claims ledger with its kind, figures only by committed script,
+  new analysis only as dated post hoc notes, and an audit by a reader who did not write the
+  text before anything is released as a paper.
 - **A file with a `.sha256` beside it is never edited.** A correction is a new dated file.
   `R040_NOTE.sha256` does not verify with `sha256sum -c` as written; `R042_NOTE.md` explains
   why and carries the working check.
@@ -31,6 +35,8 @@ Two simulators are used: a kinematic one, written `[kin]`, and Gazebo, written `
   proposal and review rounds, and these two:
   - `R041_PRESTATED_DRAFT.md` is a draft that was never frozen and never run. See
     `R042_NOTE.md`.
+  - `METHODS_NOTE_OUTLINE.md` is the outline of a methods note, written under
+    `R046_WRITING_PROTOCOL.md`. It is an outline only: no text, figure or new analysis.
   - `R039_CITATION_CHECK.md` is an unedited, partial citation check. One reference's pages are
     not verified. Cite nothing on its word alone.
 
@@ -51,8 +57,8 @@ These are results and stay in the record.
 
 ## What the study did and did not show
 
-- The learned policy met the pre-stated pass rule against hand-written rules in `[kin]`, on
-  five seeds.
+- The learned policy met the pre-stated pass rule against one hand-written rule (rule 2) in
+  `[kin]`, on five seeds.
 - **The commitment contract was not shown to be needed.** The policy passes without it. Its
   monitor made no request in the Gazebo transfer runs that were read.
 - **"Transfers in full" is a pre-stated label for meeting a numeric bar, not a description.**
@@ -75,4 +81,6 @@ and the note lists what must not be said.
 ## The raw results
 
 They are not in this repository. `R044_ARCHIVE_NOTE.md` and `R044_ADDENDUM.md` give the
-archives' checksums and a per-file listing (`R044_ARCHIVE_FILES.sha256`).
+Stage 4 archives' checksums and a per-file listing (`R044_ARCHIVE_FILES.sha256`).
+`R045_ARCHIVE_NOTE.md` does the same for the results outside `stage4/` (the gate, calibration
+and dry-run folders, and stages 0 to 3).
