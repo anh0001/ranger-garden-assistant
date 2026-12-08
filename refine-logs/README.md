@@ -37,8 +37,9 @@ Two simulators are used: a kinematic one, written `[kin]`, and Gazebo, written `
     `R042_NOTE.md`.
   - `METHODS_NOTE_OUTLINE.md` is the outline of a methods note, written under
     `R046_WRITING_PROTOCOL.md`. It is an outline only: no text, figure or new analysis.
-  - `R039_CITATION_CHECK.md` is an unedited, partial citation check. One reference's pages are
-    not verified. Cite nothing on its word alone.
+  - `R039_CITATION_CHECK.md` is an unedited, partial citation check. Cite nothing on its word
+    alone: `R039_ADDENDUM_2026-12-08.md` (checksummed) says which works a text may cite, in
+    which copy each was read, and which are not used.
 
 ## What failed or stopped
 
