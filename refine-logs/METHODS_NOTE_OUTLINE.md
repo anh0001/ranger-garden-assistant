@@ -5,9 +5,8 @@ its own commit. It is written under `R046_WRITING_PROTOCOL.md`: every number com
 claims ledger (`R043_CLOSING_NOTE.md` as corrected by `R043_ADDENDUM.md`), and each ledger
 sentence keeps its kind. Sentence numbers below are the ledger's. Their text is in the appendix.
 
-The section structure is the tribunal's Claim member's proposal. The format (technical report
-first, or a workshop paper) is **not decided**; it is the user's decision, and no venue's policy
-has been checked.
+The section structure is the tribunal's Claim member's proposal. The format is a technical report on the repository first
+(decided 2026-12-08, below); no venue's policy has been checked.
 
 ## Not to be printed (from the ledger; applies to title and abstract too)
 
@@ -89,16 +88,21 @@ record before use, or not used.
 | 2, 7, 8 | Torta et al. 2012 (the 70-degree limit's origin) | verified; describe it only as what that study tested |
 | 2, 8 | work on approach direction for seated people (Dautenhahn et al. 2006; Walters et al. 2007; Koay et al. 2007; Koay et al. 2014) | three read as abstracts only (2006, both 2007; peer-review status of Koay 2007 not established); Koay 2014 in full text; say "task-dependent and unsettled", no more, and call the metric "time outside the ±70° proxy", never discomfort |
 | 1, 4 | the commitment and option-termination background (Sutton, Precup and Singh 1999; Fox and Long 2003) | verified; needed only as far as section 1 describes what was proposed |
-| 1, 4 | shielding (Könighofer et al. 2025; Alshiekh et al. 2018) | 2025 review verified for identity and content only (whether it was externally refereed is not established); **Alshiekh 2018 pages not verified**. Needed only if section 1 keeps a sentence on shielding; otherwise struck |
+| none | shielding (Könighofer et al. 2025; Alshiekh et al. 2018) | **not used** (decided 2026-12-08): section 1 keeps no sentence on shielding, so neither is cited. To be recorded in R039's dated addendum; it returns only after the pages are checked against the publisher's record |
 | 1 | Meng et al. 2024; He et al. 2022 | support the reviewer's wording only in part: rewrite the sentence down to what each supports, or strike |
 | 3 | sources on pre-registration or pre-stated analysis in robotics or machine learning | **not searched yet**; the note's own framing needs them |
 
-## Open decisions (the user's)
+## Decisions (the user's, 2026-12-08, on the tribunal's recommendation)
 
-1. Format: technical report on the repository first, or a workshop paper. No venue policy
-   checked.
-2. Whether section 1 keeps the shielding sentence (this decides the Alshiekh item).
-3. Who performs the audit of R046, rule 4.
+1. Format: a technical report on the repository first. A workshop version only after a venue's
+   policy has been read; none has been.
+2. Section 1 keeps no sentence on shielding.
+3. The audit of R046, rule 4, is done by a reviewer with no part in the drafting, given only the
+   text, the ledger, its addendum and the "not to be printed" list. Its dated note is committed
+   and the user reads it.
+4. Order of work: R039's dated addendum (each citation the outline still uses, with the three
+   approach-direction papers read in full, and Meng 2024 and He 2022 rewritten down to what
+   they support); then the scripts for Figures 1 and 2; then the text.
 
 ## Appendix: the ledger sentences, as they stand
 
