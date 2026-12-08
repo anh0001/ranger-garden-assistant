@@ -78,19 +78,22 @@ Notes per section:
   under the contract" is dropped: the contract was not shown to be needed. (This replaces
   R038's two planned figures; the tracker row is updated when the figures are drawn.)
 
-## Citations each section needs (decides R039's open items)
+## Citations each section needs (closed by `R039_ADDENDUM_2026-12-08.md`)
 
-Nothing here is verified by this outline. Under R046 each is checked against the publisher's
-record before use, or not used.
+The addendum is the record: which works are kept, in which copy each was read, the sentences
+each supports, and the works not used. This table only places them.
 
-| Section | Needs | State in `R039_CITATION_CHECK.md` |
+| Section | Cites | Note |
 |---|---|---|
-| 2, 7, 8 | Torta et al. 2012 (the 70-degree limit's origin) | verified; describe it only as what that study tested |
-| 2, 8 | work on approach direction for seated people (Dautenhahn et al. 2006; Walters et al. 2007; Koay et al. 2007; Koay et al. 2014) | three read as abstracts only (2006, both 2007; peer-review status of Koay 2007 not established); Koay 2014 in full text; say "task-dependent and unsettled", no more, and call the metric "time outside the ±70° proxy", never discomfort |
-| 1, 4 | the commitment and option-termination background (Sutton, Precup and Singh 1999; Fox and Long 2003) | verified; needed only as far as section 1 describes what was proposed |
-| none | shielding (Könighofer et al. 2025; Alshiekh et al. 2018) | **not used** (decided 2026-12-08): section 1 keeps no sentence on shielding, so neither is cited. To be recorded in R039's dated addendum; it returns only after the pages are checked against the publisher's record |
-| 1 | Meng et al. 2024; He et al. 2022 | support the reviewer's wording only in part: rewrite the sentence down to what each supports, or strike |
-| 3 | sources on pre-registration or pre-stated analysis in robotics or machine learning | **not searched yet**; the note's own framing needs them |
+| 2, 7, 8 | Torta et al. 2012 | the 70-degree limit's origin; described only as what that study tested |
+| 2 | Meng et al. 2024; He et al. 2022 | the two sentences fixed in the addendum's section 2; no "no prior work" sentence after them |
+| 7 | Dautenhahn et al. 2006; Koay et al. 2007 (a symposium paper); Koay et al. 2014 | the paragraph fixed in the addendum's section 3; the metric is "time outside the ±70° proxy", never discomfort |
+| 3 | none yet | sources on pre-stated analysis are a separate dated note with its own search record; the note never says the project was pre-registered |
+| 1, 4, 5, 6 | none | |
+
+Not used: Walters et al. 2007 (full text not obtained); Alshiekh et al. 2018 and Könighofer et
+al. 2025 (no shielding sentence); Sutton, Precup and Singh 1999 and Fox and Long 2003; all of
+R039's "closest prior work" entries (the note makes no novelty or gap statement).
 
 ## Decisions (the user's, 2026-12-08, on the tribunal's recommendation)
 
