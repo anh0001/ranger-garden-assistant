@@ -1,0 +1,271 @@
+Reviewer-Model: GPT-6.2
+Revised Result-to-Claim Evaluation
+The two corrections materially strengthen the assessment. Both previously identified protocol discrepancies are resolved, and I withdraw my objections concerning confirmation-set size and the Gazebo transfer threshold.
+
+There is no longer an identified protocol deviation in either of these two matters.
+1. Revised overall verdict
+Overall claim_supportedPARTIAL — minor claim revisions required
+
+Kinematic confirmatory results
+
+Supported
+
+Confirmation protocol
+
+Consistent
+
+Gazebo operational transfer criterion
+
+Passed
+
+Gazebo transfer of selected P-A
+
+Not established
+
+Contract necessity
+
+Not demonstrated
+
+Monitor effectiveness
+
+Not established
+
+
+Confidence
+
+High
+
+
+The overall ledger remains partial as currently worded, but the reasons have changed substantially. The outstanding issues concern interpretation, scope and precision of language—not the two previously identified protocol discrepancies.
+
+The central confirmatory findings are now supported without the earlier protocol-related qualifications.
+
+My revised recommendation is ACCEPT WITH MINOR CLAIM REVISIONS, subject to the outstanding experiment-code integrity audit. No additional experiments are necessary to support the appropriately scoped claims.
+2. Changes to individual verdicts
+Sentence	Previous	Revised	Confidence
+1. Family pass on C	Partial	Yes	High
+2. Family pass on C_turn	Partial	Yes	High
+3. Three-band robustness	Partial	Yes	High
+4. Contract not shown necessary	Partial	Yes	High
+5. Full Gazebo transfer	Partial	Yes	High
+Headline	Partial	Partial	High
+
+The verdicts for sentences 6–16 remain unchanged.
+Revised ledger assessment
+Previous evaluation4 / 16
+Fully supported sentences
+
+
+
+Revised evaluation9 / 16
+Fully supported sentences
+
+
+
+
+
+Yes
+
+Partial
+
+No sentence receives an outright “no” verdict.
+
+3. Revised sentence-by-sentence assessment
+Sentence 1 — Family pass on C
+claim_supported: yes | confidence: high
+
+what_results_support: The later frozen confirmation note explicitly specifies 1,000 episodes. The reported results therefore conform to the stated confirmation-set size and satisfy all five locked numerical criteria.
+Criterion	Required	Observed	Seeds passing
+Stopped	≤ 4	0.2	5/5
+Violations	≤ 6	1.2	5/5
+Primary	≤ −2.0 s	−6.90 s	5/5
+Same-contract primary	≤ −2.0 s	−6.93 s	5/5
+Feasible success difference	≥ −0.10	−0.0141	5/5
+
+what_results_dont_support: Statistical significance, unconditional superiority across feasible episodes, or generalization beyond the tested scenarios.
+
+missing_evidence: No identified missing evidence for the stated operational pass, assuming the reported records and implementation are accurate.
+
+suggested_claim_revision: Retain the original sentence. Ensure that the primary's common-delivery cohort is defined nearby.
+
+next_experiments_needed: None.
+
+The previous requirement to reconcile the episode-count discrepancy is withdrawn.
+
+Sentence 2 — Family pass on C_turn
+claim_supported: yes | confidence: high
+
+what_results_support: The corrected confirmation protocol explicitly covers C_turn with 1,000 episodes. All five family criteria are reported as passing on the mean and individually across all five training seeds.
+Criterion	Required	Observed	Seeds passing
+Stopped	≤ 13	1.0	5/5
+Violations	≤ 26	4.8	5/5
+Primary	≤ −2.0 s	−24.3 s	5/5
+Same-contract primary	≤ −2.0 s	−24.4 s	5/5
+Feasible success difference	≥ −0.10	'+0.0332	5/5
+
+what_results_dont_support: General superiority across human turning behaviours or improved angular alignment independently of delivery duration.
+
+missing_evidence: None for the narrowly stated operational pass, subject to the general integrity audit.
+
+suggested_claim_revision: Retain the original sentence.
+
+next_experiments_needed: None.
+
+Sentence 3 — Robustness across three reaction-delay bands
+claim_supported: yes | confidence: high
+
+what_results_support: The reported results satisfy the pre-defined operational robustness criterion across all three held-out bands.
+Band	Primary	Success difference	Reported pass
+C_fast	−7.77 s	−1.11 pp	5/5
+C_slow	−4.78 s	−3.38 pp	5/5
+C_slow_limit	−3.80 s	−4.95 pp	5/5
+
+The (q) annotations correctly identify common-delivery cohort narrowing for seeds 1 and 4 in both slow bands. Under the pre-stated rule, these annotations qualify interpretation rather than invalidate the operational pass.
+
+what_results_dont_support: Robustness outside these specific reaction-delay bands or unconditional primary improvements for all feasible episodes.
+
+missing_evidence: None for the reported operational robustness verdict. Broader robustness remains untested.
+
+suggested_claim_revision: The original sentence is acceptable, provided that “robust” is explicitly defined as the pre-stated three-band criterion and the (q) annotations remain visible.
+
+next_experiments_needed: None for the stated claim.
+
+Sentence 4 — Commitment contract not shown to be needed
+claim_supported: yes | confidence: high
+
+what_results_support: P-A, P0 and the unmodified policy all satisfy the reported numerical family criteria on C and C_turn. The P0 configuration also retains the reported violation-episode counts of P-A.
+
+The conclusion that the commitment contract was not demonstrated to be necessary is directly supported.
+
+what_results_dont_support: That the contract has no effect, is universally redundant, or is statistically equivalent to P0.
+
+missing_evidence: None for the negative conclusion about demonstrated necessity. Evidence of equivalence or contract effectiveness would require different experimental criteria.
+
+suggested_claim_revision: Retain the original sentence. Specify “same number of violation episodes” if the identity of the violation episodes has not been established.
+
+next_experiments_needed: None.
+
+This is a legitimate negative confirmatory finding, not merely an absence of evidence caused by an incomplete experiment.
+
+Sentence 5 — Full transfer to Gazebo
+claim_supported: yes | confidence: high
+
+The corrected kinematic reference resolves my previous objection completely.
+Corrected Gazebo transfer evaluation
+Kinematic reference−63.479 s
+38 common-delivery pairs
+Gazebo observation−62.349 s
+36 common-delivery pairs
+
+
+Operational verdict
+
+Transfers in full
+
+
+The pre-stated threshold is correctly calculated:
+\[
+0.5(-63.479)=-31.7395\text{ s}
+\]
+
+The Gazebo observation satisfies both required conditions:
+\[
+-62.349\leq-31.74
+\]
+
+\[
+-62.349\leq-2.0
+\]
+
+what_results_support: The specific stage1_seed0 configuration under P-AM at 0.07 passes the locked transfer criterion, including its operational designation “transfers in full.”
+
+what_results_dont_support: General cross-simulator equivalence, transfer across training seeds, transfer of P-A, or a transferable population-level effect size.
+
+missing_evidence: The kinematic and Gazebo comparisons use different numbers of common-delivery pairs, despite sharing the same original 58 episode keys. This prevents treating the comparison as a strictly matched-cohort estimate of cross-simulator effect preservation.
+
+However, it does not invalidate the operational pass under the stated criterion, which does not require identical common-delivery cohorts.
+
+suggested_claim_revision: Retain the original transfer verdict, with one additional qualification:
+Stage1_seed0 under P-AM at 0.07 met the pre-stated “transfers in full” criterion in Gazebo, with a paired primary of −62.349 s on 36 common-delivery pairs against the locked threshold of −31.74 s, derived from the kinematic primary of −63.479 s on 38 pairs from the same 58 episode keys.
+
+Retain the one-seed and single-scripted-turning-person limitations.
+
+next_experiments_needed: None for the locked transfer claim. Transfer of the selected P-A configuration remains unestablished.
+
+4. Revised headline evaluation
+claim_supported: partial | confidence: high
+
+The phrase “met the locked primary” is now justified. My previous objection to that wording is withdrawn.
+
+Three minor wording issues remain:
+- “Against rule 2 only” should distinguish the locked reference from the additional comparisons against rules 3 and 4.
+- The primary should explicitly identify the common-delivery cohort.
+- “The monitor was never exercised” should be restricted to the Gazebo transfer runs.
+Recommended revised headline
+The frozen learned standoff policy met the locked primary criterion against rule 2 across all five training seeds in the kinematic simulator. Among feasible hand-extends episodes delivered by both deciders, outside-limit duration decreased by 24.3 s on C_turn and 6.9 s on C, alongside post hoc reductions in delivery duration of 28.2 s and 11.8 s, respectively. The commitment contract was not shown to be necessary, and the monitor requested no withdrawal during the Gazebo transfer runs.
+
+Revised headline claim_supported: yes, subject to the integrity audit.
+
+I would retain the Gazebo transfer finding as a secondary result rather than introduce its much larger numerical difference into the headline.
+
+5. Revised required actions
+Withdrawn actions
+Previous action	Revised status
+Resolve the 500-versus-1,000 episode discrepancy	Withdrawn
+Reconcile the −15.87 s versus −31.74 s transfer threshold	Withdrawn
+Downgrade the formal confirmatory status because of those discrepancies	Withdrawn
+Report either discrepancy as a protocol deviation	Withdrawn
+
+Neither discrepancy should appear as a limitation in the paper. Both originated in the supplied summary rather than the experimental records.
+Remaining actions
+Priority	Action	New experiments?
+Critical	Audit experiment code, metric computation and episode pairing	No
+Major	Keep the P-AM transfer result separate from the unread P-A evaluation	No
+Major	Disclose the 38 versus 36 common-delivery pair counts	No
+Major	Print delivery-duration results alongside the primary	No
+Major	Preserve (q) annotations and common-delivery qualifications	No
+Major	Report the counterexamples against rules 3 and 4	No
+Major	Verify failed withdrawal gates and the named deviation	No
+Moderate	Specify aggregation of outside-limit shares	No
+Minor	Revise equality, subgroup concentration and causal language	No
+
+The difference between 38 and 36 pairs deserves transparent reporting, but I would not introduce a new retrospective transfer acceptance criterion requiring identical pair membership.
+
+The original locked criterion should remain authoritative.
+
+Human validation, monitor effectiveness, broader simulator generalization and physical-robot performance remain limitations rather than required experiments for the narrowed paper.
+
+6. Final revised reviewer verdict
+Previous verdictREVISE CLAIMS — resolve protocol discrepancies
+
+Revised verdictACCEPT WITH MINOR CLAIM REVISIONS
+Main confirmatory findings
+
+Supported
+
+Locked transfer criterion
+
+Satisfied
+
+Identified protocol deviations from the two corrections
+
+None
+
+New experiments required
+
+No
+
+Outstanding integrity audit
+
+Required
+
+
+The study now has three defensible findings:
+1. Positive confirmatory finding: The learned standoff policy satisfies the locked family criteria on C and C_turn and the operational robustness criteria across all three reaction-delay bands.
+2. Negative confirmatory finding: The commitment contract is not demonstrated to be necessary for attaining those criteria.
+3. Restricted positive transfer finding: One policy seed under P-AM meets the locked Gazebo transfer criterion, without exercising the monitor.
+The principal scientific limitation remains the interpretation of the primary metric: reduced outside-limit duration does not independently establish improved angular positioning.
+
+Nevertheless, a clearly defined metric can support a valid empirical contribution without demonstrating every mechanism originally intended by the authors.
+
+I no longer see a result-to-claim reason to reopen the experiments. The remaining work is documentary verification, integrity auditing and precise scientific writing. My assessment remains provisional because I have evaluated the supplied evidence rather than independently inspecting the underlying code, checksummed notes and raw experimental records.

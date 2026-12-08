@@ -1,0 +1,798 @@
+Reviewer-Model: GPT-6.2
+Result-to-Claim Evaluation
+1. Overall assessment of the claims ledger
+Overall claim_supportedPARTIAL
+Strong support for a narrow simulation-specific empirical result, but not for an unconditional confirmatory or methodological claim.
+
+Confidence in this assessment
+
+High
+
+Kinematic numerical results
+
+Supported
+
+Formal confirmation protocol
+
+Unresolved discrepancy
+
+Gazebo transfer of selected method
+
+Not established
+
+Contract necessity
+
+Not demonstrated
+
+Monitor effectiveness
+
+Not established
+
+
+The ledger is unusually restrained in distinguishing confirmatory results, post hoc observations, unsuccessful experiments and limitations. Most of its numerical claims are consistent with the supplied results. The authors' do-not-print list is appropriate and should be retained.
+
+However, I would not approve the ledger unchanged. There are several substantive issues, including two discrepancies in the pre-stated protocols, that require either documentary resolution or more conservative wording.
+what_results_support
+The experiments support the following narrow scientific finding:
+Within the tested kinematic simulation scenarios, five training seeds of a frozen learned standoff policy consistently reduced the measured duration outside a predefined angular limit relative to rule 2, among feasible hand-extends episodes delivered by both deciders.
+
+The results additionally establish that the commitment contract was not necessary for meeting the reported numerical pass criteria on C and C_turn. A restricted Gazebo experiment also reproduced the direction of the primary difference for one policy seed under a different mechanism configuration.
+what_results_dont_support
+The experiments do not establish:
+- General superiority of learned standoff policies over hand-written rules.
+- Improved human comfort, visibility, preference or perceived handover quality.
+- Improved angular alignment independent of shorter delivery duration.
+- A beneficial causal effect of the commitment contract.
+- Effective monitoring, recovery or withdrawal.
+- Successful Gazebo transfer of the selected P-A configuration.
+- Generalization to physical robots, real people or substantially different handover scenarios.
+- Statistical significance or population-level reliability.
+missing_evidence
+The most consequential evidence gaps are:
+Issue	Consequence	Severity
+Locked protocol specifies 500 episodes; confirmation tables use 1,000	Formal adherence to the confirmation protocol cannot be established	High
+Gazebo transfer criterion refers to half the kinematic difference, but the ledger uses the full magnitude	Transfer criterion documentation is inconsistent	Major
+Primary evaluated only on common successful deliveries	The result is conditional on a policy-dependent episode cohort	Major
+Delivery duration strongly influences the primary	Angular improvement cannot be isolated	Major
+Selected P-A configuration unread in Gazebo	No transfer evidence for the selected configuration	Major
+One scripted turning person dominates Gazebo result	Limited diversity and external validity	Major
+No experiment-code integrity audit	Numerical conclusions remain provisional	Major
+No uncertainty estimates	Generalization beyond the fixed test sets is unknown	Moderate
+
+suggested_claim_revision
+Frame the paper around the simulation-specific performance of the learned standoff policy, rather than the contract, monitor, recovery mechanism or complete handover architecture.
+
+Distinguish numerical satisfaction of the reported thresholds from verified adherence to the locked experimental protocol.
+next_experiments_needed
+Because the experiments are closed, the appropriate immediate response is to narrow the claims, document deviations and preserve failed or unread experiments in the record.
+
+A future study would need independently generated scenarios, a completed transfer evaluation of P-A, duration-controlled angular metrics, statistical uncertainty estimates and physical-robot validation. None of these should be implied by the current paper.
+
+Confidence: high, conditional on the supplied tables being accurate. I have not independently inspected the experiment code, original locked notes or raw episode files.
+
+2. Critical issues affecting multiple claims
+A. The 500-versus-1,000 episode discrepancy
+The locked family rule explicitly states:
+Counts are over all 500 episodes.
+
+The confirmation tables instead report 1,000 episodes per run.
+
+This does not invalidate the observed numerical differences. The policy and reference appear to have been evaluated on equally sized sets, and the reported counts satisfy the numerical inequalities.
+
+However, satisfying the numerical thresholds is not necessarily the same as adhering to the pre-stated experimental protocol.
+
+Possible explanations include an outdated protocol description, an authorized increase in sample size or an undocumented protocol deviation. The supplied evidence does not establish which explanation is correct.
+
+Required treatment: Until the discrepancy is resolved from dated records, sentences 1–4 should not be described as unqualified locked-protocol confirmations. They can be described as meeting the numerical criteria on the reported confirmation sets.
+
+Do not retrospectively select 500 episodes to make the results conform to the protocol.
+B. The primary measures duration, not purely angular quality
+Reduction in outside-limit time versus total delivery time
+Magnitude of the paired reduction, in seconds. Larger bars indicate shorter observed times.C
+Outside limit
+
+
+6.9 s
+
+Delivery time
+
+
+11.8 s
+
+
+C_turn
+Outside limit
+
+
+24.3 s
+
+Delivery time
+
+
+28.2 s
+
+
+
+The primary can be expressed as:
+\[
+T_{\mathrm{outside}} =
+\int_0^{T_{\mathrm{delivery}}}
+\mathbf{1}\{|\theta(t)|>70^\circ\}\,dt
+\]
+
+A reduction can therefore arise through a shorter delivery window, reduced angular exposure, or a combination of both.
+
+The static low-facing subgroup is particularly revealing: the policy spends approximately its entire delivery outside the angular limit while still achieving a substantial reduction in outside-limit seconds.
+
+This is not a failure of the primary metric as defined. It is a limitation of what that metric can demonstrate.
+
+The paper must not silently translate less time outside the limit into better handover positioning.
+C. The primary is evaluated on a selected cohort
+The primary is conditional on episodes that both the policy and reference deliver successfully. The composition of this cohort can depend on the policy itself.
+
+In the two slow bands, seeds 1 and 4 have substantial excesses of rule-only deliveries:
+Band	Seed	Policy-only	Rule-only	Excess rule-only
+C_slow	1	1.97%	10.00%	8.03 pp
+C_slow	4	1.80%	6.89%	5.09 pp
+C_slow_limit	1	2.13%	11.80%	9.67 pp
+C_slow_limit	4	1.97%	10.80%	8.83 pp
+
+All four cases correctly trigger the pre-stated (q) annotation.
+
+The primary differences remain valid for their respective common-delivery cohorts. But the results cannot be interpreted as unconditional improvements across all feasible episodes. Meeting the success tolerance does not eliminate this selection issue.
+D. Gazebo transfer criterion ambiguity
+The fixed kinematic difference is −31.74 s. A sign-preserved half-magnitude threshold is:
+\[
+\frac{-31.74}{2}=-15.87\text{ s}
+\]
+
+The ledger instead describes 31.74 s as the pre-stated bar.
+
+The observed Gazebo difference of −62.349 s satisfies either a −15.87 s threshold or a −31.74 s threshold, as well as the −2.0 s threshold.
+
+Consequently, the discrepancy does not reverse the numerical pass outcome under either interpretation. Nevertheless, the paper should correct the documentation rather than present two different thresholds as the same locked criterion.
+
+3. Sentence-by-sentence verdicts
+I use the following interpretation:
+- Yes: The claim, as scoped, is supported by the supplied evidence.
+- Partial: The numerical observation is supported, but the wording, interpretation or confirmatory designation requires qualification.
+- No: The evidence does not support the substantive claim.
+A partial verdict does not necessarily indicate a weak numerical result. Several claims receive this verdict because their formal experimental status is unresolved.
+Verdict overview
+
+
+
+4 Yes
+12 Partial
+0 No
+
+Assessment of the 16 ledger sentences as currently written, excluding the headline.
+No.	Claim	Supported	Confidence
+1	Family pass on C	Partial	High
+2	Family pass on C_turn	Partial	High
+3	Robustness across delay bands	Partial	High
+4	Contract not shown necessary	Partial	High
+5	Full Gazebo transfer	Partial	High
+6	Second transfer comparison	Partial	High
+7	Monitor not exercised; withdrawal gate	Partial	Medium
+8	Selected P-A transfer stopped	Yes	Medium
+9	Withdrawal calibration failed	Yes	Medium
+10	Gazebo difference dominated by turning person	Yes	High
+11	Outside-limit gain versus delivery-time gain	Partial	High
+12	Outside-limit share and static subgroup	Partial	High
+13	Gain concentrated at low facings	Partial	High
+14	Turn-side dependence not testable	Partial	Medium
+15	Re-choice and delivery-window relationship	Partial	High
+16	Limits of the 70-degree threshold	Yes	High
+
+Sentence 1 — Family pass on set C
+
+claim_supported: partial
+ Confidence: high
+what_results_support
+
+All five numerical family criteria are satisfied by the reported mean and all five seeds.
+Criterion	Required	Observed	Numerical result
+Stopped episodes	≤ 4	0.2	Pass
+Violation episodes	≤ 6	1.2	Pass
+Primary vs rule 2 off	≤ −2.0 s	−6.90 s	Pass
+Primary vs rule 2 P-A	≤ −2.0 s	−6.93 s	Pass
+Feasible success difference	≥ −0.10	−0.0141	Pass
+
+The individual primary differences range from −6.33 to −7.85 s. This is not a result driven by one successful training seed.
+
+The success decrease is approximately 1.41 percentage points, within the allowed 10-percentage-point tolerance.
+
+what_results_dont_support: Unqualified adherence to the locked 500-episode protocol, statistical superiority, or a claim that all feasible episodes benefited.
+
+missing_evidence: A dated explanation of the 500-versus-1,000 discrepancy and independent verification of the locked protocol, timing configuration and experiment implementation.
+
+suggested_claim_revision:
+On the reported 1,000-episode kinematic confirmation set C, the five frozen stage1 training seeds under P-A satisfied all five numerical family criteria on the mean and individually. The paired primary difference against rule 2 as it is was −6.9 s, and feasible success was 1.41 percentage points lower.
+
+If the protocol discrepancy cannot be resolved, disclose it immediately alongside this result.
+
+next_experiments_needed: None for the revised descriptive claim. Formal confirmatory status requires documentary resolution, not necessarily another experiment. Generalization would require independent scenario sets.
+
+Sentence 2 — Family pass on C_turn
+
+claim_supported: partial
+ Confidence: high
+what_results_support
+Criterion	Required	Observed	Numerical result
+Stopped episodes	≤ 13	1.0	Pass
+Violation episodes	≤ 26	4.8	Pass
+Primary vs rule 2 off	≤ −2.0 s	−24.3 s	Pass
+Primary vs rule 2 P-A	≤ −2.0 s	−24.4 s	Pass
+Feasible success difference	≥ −0.10	'+0.0332	Pass
+
+All criteria are reported as passing for five of five seeds. Unlike C, C_turn also shows a positive feasible-success difference of approximately 3.32 percentage points.
+
+what_results_dont_support: General superiority for human turning behaviour, reliable performance across independent human motion patterns, or a causal improvement in angular alignment.
+
+missing_evidence: Individual seed rows for C_turn, common-delivery cohort composition, independently generated turning scenarios, and resolution of the episode-count discrepancy.
+
+suggested_claim_revision:
+On the reported 1,000-episode kinematic set C_turn, stage1 under P-A satisfied all five numerical family criteria for the mean and all five seeds, with a paired primary difference of −24.3 s and a feasible-success difference of +3.32 percentage points against rule 2 as it is.
+
+next_experiments_needed: None for the revised fixed-set result. Future work should evaluate more varied and independent turning trajectories.
+
+Sentence 3 — Robustness across reaction-delay bands
+
+claim_supported: partial
+ Confidence: high
+what_results_support
+Primary improvement across the tested bands
+Paired outside-limit duration difference against rule 2 as it isC_fast
+
+−7.77 s
+
+
+Feasible-success difference: −1.11 pp · 5/5 seeds reported passing
+C_slow
+
+−4.78 s
+
+
+Feasible-success difference: −3.38 pp · 5/5 seeds reported passing
+C_slow_limit
+
+−3.80 s
+
+
+Feasible-success difference: −4.95 pp · 5/5 seeds reported passing
+Required improvement of 2.0 s
+
+The reported results satisfy the operational robustness criteria on the three tested bands. The primary improvement decreases as the reaction delay increases, but remains beyond the required threshold.
+
+The success penalty also increases, from 1.11 to 4.95 percentage points.
+
+what_results_dont_support: Robustness to arbitrary delays, unfamiliar human behaviours, different environments or other sources of distribution shift.
+
+The (q) cases additionally prevent an unconditional interpretation of the primary in the slower bands.
+
+missing_evidence: Full band-specific baseline rows, per-seed results, uncertainty estimates, and performance measures covering episodes delivered by only one decider.
+
+suggested_claim_revision:
+Stage1 under P-A met the reported operational robustness criteria on all three held-out reaction-delay bands. In both slow bands, seeds 1 and 4 showed primary improvements on common-delivery cohorts narrowed by the policy.
+
+Use “robust under the pre-defined three-band criterion” rather than “the policy is robust.”
+
+next_experiments_needed: None for the bounded operational definition. Broader robustness would require independently varied delays and other held-out scenario properties.
+
+Sentence 4 — The commitment contract was not shown to be needed
+
+claim_supported: partial
+ Confidence: high
+The substantive negative conclusion is supported. The partial verdict concerns the unresolved formal pass status, not the conclusion about demonstrated necessity.
+
+what_results_support
+Set	Mechanism	Stopped	Violations	Primary	Success difference
+C	P-A	0.2	1.2	−6.90 s	−1.41 pp
+C	P0	0.2	1.2	−6.90 s	−1.34 pp
+C	Off	0.2	1.4	−7.12 s	−0.13 pp
+C_turn	P-A	1.0	4.8	−24.3 s	'+3.32 pp
+C_turn	P0	1.0	4.8	−24.3 s	'+3.53 pp
+C_turn	Off	2.4	6.6	−24.4 s	'+6.54 pp
+
+All six policy/mechanism configurations meet their reported numerical pass criteria.
+
+The policy without the commitment contract retains the primary improvement. Therefore, the contract is not demonstrated to be necessary for attaining this result.
+
+what_results_dont_support: The contract is useless, equivalent to P0, or incapable of providing benefits under other conditions.
+
+The off configuration has more stopped and violation episodes on C_turn than P-A. These differences are descriptive; they do not establish a statistically reliable contract benefit.
+
+Also, identical violation counts do not necessarily establish that the violations occurred on identical episode keys.
+
+missing_evidence: Episode-level mechanism comparisons and a pre-defined equivalence or superiority criterion for contract effectiveness.
+
+suggested_claim_revision:
+The commitment contract was not demonstrated to be necessary for meeting the reported numerical family criteria on C and C_turn: both P0 and the unmodified policy also met those criteria.
+
+This is an important negative result and should remain prominent.
+
+next_experiments_needed: None for the revised negative conclusion. Demonstrating contract effectiveness would require a dedicated comparison with conditions that specifically exercise the contract.
+
+Sentence 5 — Full transfer to Gazebo
+
+claim_supported: partial
+ Confidence: high
+what_results_support
+Observed Gazebo paired primary difference−62.349 s
+36 common-delivery pairs, stage1_seed0 under P-AM versus rule 2 off
+Both interpretations of the disputed numerical transfer threshold are exceeded.
+The observed result satisfies both numerical interpretations of the transfer threshold, and the improvement is greater than 2.0 s.
+
+The identical outcomes and re-choice counts on the 57 comparable keys also provide descriptive evidence of cross-simulator behavioural consistency for that configuration.
+
+what_results_dont_support:
+
+The experiment does not demonstrate transfer of the selected method, P-A. It demonstrates a restricted result for P-AM at 0.07, using a single training seed.
+
+Furthermore, the 36 pairs are not 36 independent human participants or independent human motion patterns.
+
+The difference of 62.349 s is a legitimate sample-level mean difference. It is not a defensible estimate of a generally transferable effect magnitude.
+
+missing_evidence: Unambiguous transfer-threshold documentation, matched-pair membership for the kinematic and Gazebo comparisons, multiple policy seeds, independent turning trajectories, and a completed evaluation of P-A.
+
+suggested_claim_revision:
+In the restricted Gazebo evaluation, stage1_seed0 under P-AM at 0.07 met the numerical transfer threshold against rule 2 as it is on 36 common-delivery pairs. This result concerns one policy seed and a fixed repetition set; it does not establish transfer of the selected P-A configuration.
+
+If retaining the expression “transfers in full,” identify it explicitly as a pre-defined operational threshold label for this configuration, not a general transfer conclusion.
+
+next_experiments_needed: A completed P-A Gazebo evaluation, multiple seeds, and independently varied turning scenarios. With experiments closed, these gaps must remain limitations.
+
+Sentence 6 — The second Gazebo transfer comparison
+
+claim_supported: partial
+ Confidence: high
+what_results_support
+
+The results are arithmetically consistent:
+\[
+-62.305 + (-0.044) = -62.349
+\]
+
+Comparison	Mean difference
+Stage1 P-AM − rule 2 off	−62.349 s
+Stage1 P-AM − rule 2 P-AM	−62.305 s
+Rule 2 P-AM − rule 2 off	−0.044 s
+
+The aggregate difference is nearly unchanged when rule 2 under P-AM replaces rule 2 off as the reference.
+
+what_results_dont_support: That the comparisons are literally identical, that P-AM has no effect, or that the second comparison constitutes independent replication of the first.
+
+Individual paired differences between the two rule 2 configurations range from −5.35 to +5.45 s. The small mean can conceal episode-level differences.
+
+Equal pair counts alone also do not prove identical episode membership.
+
+missing_evidence: Explicit confirmation that all three comparisons use the same episode keys, and an equivalence criterion if equivalence is intended.
+
+suggested_claim_revision:
+Replacing rule 2 as it is with rule 2 under P-AM produced a nearly identical aggregate primary difference (−62.349 versus −62.305 s). The two reference configurations differed by −0.044 s on average, with no observed withdrawal.
+
+next_experiments_needed: None for this descriptive comparison. Pair-key verification can be performed using existing records. A general equivalence claim would require additional evidence.
+
+Sentence 7 — Monitor not exercised and scripted withdrawal gate
+
+claim_supported: partial
+ Confidence: medium
+what_results_support: No monitor-requested withdrawals or false alarms were observed during the Gazebo transfer runs. Under the pre-stated monitoring rule, the withdrawal mechanism was therefore not exercised in those runs.
+
+The authors report two failed scripted-gate attempts and a missing episode subsequently satisfied under a named deviation.
+
+what_results_dont_support: That the monitor reliably detects a need to withdraw, that withdrawal is effective, or that the absence of false alarms demonstrates good monitor discrimination.
+
+A monitor that never requests withdrawal can have zero false alarms without having useful detection capabilities.
+
+The phrase “the only evidence that a withdrawal works” is also too strong. The gate results, including failures and a deviation, are evidence about withdrawal behaviour, but not a clean demonstration of its effectiveness.
+
+missing_evidence: Original gate logs, acceptance criteria, deviation documentation and episode-level monitor outputs. The pre-check did not inspect these sources.
+
+suggested_claim_revision:
+No withdrawal was requested during the Gazebo transfer runs, so the monitor's withdrawal function was not exercised. The separate scripted withdrawal gate failed twice, and its missing episode was subsequently addressed under a documented deviation. These results do not establish withdrawal effectiveness.
+
+next_experiments_needed: Successful controlled trials with both withdrawal-required and withdrawal-not-required scenarios, followed by integrated closed-loop evaluation. Because the experiments are closed, remove any effectiveness claim.
+
+Sentence 8 — Selected P-A configuration stopped before reading
+
+claim_supported: yes
+ Confidence: medium
+what_results_support: The authors report three void episodes, exceeding the pre-stated maximum of two. The stop rule was applied before reading the selected configuration's transfer results.
+
+This is the correct treatment of an aborted confirmation under a pre-defined stopping rule.
+
+what_results_dont_support: Either successful or unsuccessful Gazebo transfer of P-A. An unread experiment is not a negative performance result.
+
+missing_evidence: The original void-episode records, identification of which decider exceeded the limit, and documentation establishing that stopping occurred before outcome inspection.
+
+suggested_claim_revision:
+The selected P-A configuration has no readable Gazebo transfer result because its evaluation was terminated under the pre-stated void-episode rule.
+
+next_experiments_needed: None to justify reporting the stopped evaluation. A new valid evaluation would be needed to establish transfer of P-A, but is outside the closed study.
+
+Do not replace the unread P-A result with the successful P-AM result as though they tested the same selected configuration.
+
+Sentence 9 — Failed kinematic withdrawal calibration
+
+claim_supported: yes
+ Confidence: medium
+what_results_support: According to the reported gate outcomes, the original calibration achieved 15 of 16 and failed its criterion; the correction achieved 11 of 12 and also failed.
+
+These outcomes support withholding a kinematic withdrawal-effectiveness claim.
+
+what_results_dont_support: A claim that withdrawal is impossible, that all components of the withdrawal mechanism are defective, or that the observed success fractions constitute independently validated performance estimates.
+
+missing_evidence: The original calibration records, exact acceptance criteria, failure cases and correction documentation. These were not independently pre-checked.
+
+suggested_claim_revision:
+Neither the original kinematic withdrawal calibration (15/16) nor its correction (11/12) met its respective acceptance criterion. No withdrawal-effectiveness conclusion is drawn.
+
+next_experiments_needed: None for this negative reporting decision. Future validation would require a successful pre-defined calibration followed by integrated evaluation.
+
+Sentence 10 — Gazebo difference dominated by one turning person
+
+claim_supported: yes
+ Confidence: high
+what_results_support
+Contribution to the aggregate Gazebo improvement
+92.0%
+Turning repetitions
+8.0%
+Static repetitions
+
+
+
+
+
+Turning	20 pairs	−103.216 s
+Static	16 pairs	−11.265 s
+Overall	36 pairs	−62.349 s
+
+Contributions calculated from pair counts multiplied by subgroup mean differences.
+The weighted mean reproduces the reported overall result:
+\[
+\frac{16(-11.265)+20(-103.216)}{36}
+=-62.349\text{ s}
+\]
+
+Although the turning subgroup comprises 55.6% of the pairs, it contributes approximately 92% of the aggregate reduction.
+
+This strongly supports the claim that the result is dominated by repetitions of the single scripted turning person.
+
+what_results_dont_support: That the policy generally delivers this magnitude of improvement for turning humans. Repeated episodes do not create independent diversity in human turning behaviour.
+
+There is nevertheless a nonzero observed reduction in the static subgroup, so “entirely carried by the turning person” would be inaccurate.
+
+missing_evidence: Independently varied turning persons, trajectories, initial configurations and policy seeds.
+
+suggested_claim_revision:
+Approximately 92% of the aggregate Gazebo primary reduction arose from repetitions involving one scripted turning person. The static and turning subgroup mean differences were −11.3 and −103.2 s, respectively.
+
+next_experiments_needed: None for the descriptive decomposition. Broader conclusions require diverse independent turning scenarios.
+
+Sentence 11 — Outside-limit improvement versus delivery-time improvement
+
+claim_supported: partial
+ Confidence: high
+what_results_support
+Set	Outside-limit reduction	Delivery-time reduction	Ratio of reductions
+C	6.9 s	11.8 s	58.5%
+C_turn	24.3 s	28.2 s	86.2%
+
+Both sets show shorter delivery windows accompanying reductions in outside-limit duration.
+
+On C_turn, the magnitudes are relatively close. On C, the outside-limit reduction is only approximately 58% of the total delivery-time reduction.
+
+what_results_dont_support: That the two reductions are approximately equal on both sets, or that shorter delivery time causally explains the primary improvement.
+
+The ratio of reductions is not the proportion of the primary improvement caused by shorter delivery.
+
+missing_evidence: Duration-controlled comparisons or a suitable decomposition separating delivery duration from angular exposure. The existing descriptive shares provide useful context but do not identify a causal mechanism.
+
+suggested_claim_revision:
+The reductions in outside-limit duration were accompanied by reductions in total delivery duration: −24.3 versus −28.2 s on C_turn, and −6.9 versus −11.8 s on C. The primary difference therefore cannot be interpreted independently of delivery duration.
+
+This is more accurate than saying that the policy's gain is “about” its delivery-time gain.
+
+next_experiments_needed: None for this revised descriptive claim. A future experiment could compare angular performance over equal-duration windows or under controlled delivery speeds.
+
+Sentence 12 — Outside-limit share and low-facing static person
+
+claim_supported: partial
+ Confidence: high
+what_results_support
+Reported share of delivery outside the angular limit
+
+Policy P-A
+
+Rule 2 off
+
+C
+
+
+53%
+
+
+
+43%
+
+
+C_turn
+
+
+46%
+
+
+
+52%
+
+
+C: 0–30°, static
+
+
+100%
+
+
+
+80%
+
+
+Lower is better for this descriptive measure. The reported 100% value is rounded.
+The policy's reported outside-limit share is six percentage points lower on C_turn and ten percentage points higher on C.
+
+The low-facing static subgroup presents an especially important counterexample to an angular-quality interpretation of the primary:
+Measure	Policy	Rule 2
+Outside-limit time	27.3 s	39.2 s
+Total delivery window	27.5 s	50.8 s
+Reported outside-limit share	1.00	0.80
+
+The policy reduces outside-limit seconds despite spending approximately its entire delivery outside the limit.
+
+what_results_dont_support: That every episode in the subgroup is outside the angular limit for exactly 100% of its delivery. The reported share is rounded, and the reported mean outside-limit and delivery durations are not exactly equal.
+
+There is also no consistent reduction in the proportional angular exposure across C and C_turn.
+
+missing_evidence: The exact aggregation formula for the share, unrounded values and episode-level distributions.
+
+The reported shares are not always equal to the ratio of reported mean outside-limit time to mean delivery time. That may be entirely legitimate if the share is averaged per episode or per seed, but the aggregation procedure must be specified.
+
+suggested_claim_revision:
+The reported mean outside-limit share was lower for the policy on C_turn (0.46 versus 0.52) but higher on C (0.53 versus 0.43). In the low-facing static subgroup of C, the policy spent approximately its entire delivery outside the angular limit.
+
+next_experiments_needed: None for the revised claim. Unrounded values and aggregation details could be checked using existing records without new simulations.
+
+Sentence 13 — Dependence on initial facing and baseline choice
+
+claim_supported: partial
+ Confidence: high
+what_results_support
+Primary difference by tested facing subgroup
+Stage1 P-A versus rule 2 off. Negative differences favour the policy.
+The largest observed subgroup reductions occur at initial facings below 30 degrees, particularly when positive turns occur.
+
+The stronger rule baselines expose an important limitation:
+Subgroup	vs rule 3 P-A	vs rule 4 P-A
+C, all	−4.25 s	−4.49 s
+C, 30–60°, static	'+5.1 s	'+4.5 s
+C_turn, 30–60°, positive	'+2.1 s	'+2.1 s
+
+The policy can outperform rules 3 and 4 in the aggregate on C while being worse in particular subgroups.
+
+what_results_dont_support: That the low-facing subgroup necessarily contributes most of the aggregate kinematic reduction. That conclusion requires subgroup pair counts or appropriate weights.
+
+The results also do not establish that all high-facing scenarios lack improvement. The displayed 60–90-degree observations are specifically negative-turn subgroups.
+
+missing_evidence: Subgroup sample sizes, distributions, uncertainty intervals and other facing/turn combinations.
+
+suggested_claim_revision:
+The largest subgroup mean reductions occurred at initial facings below 30 degrees. In C_turn's 30–60-degree positive-turn subgroup, the policy was 2.1 s worse than both rules 3 and 4 under P-A. No reduction was observed in the reported 60–90-degree negative-turn subgroups.
+
+The comparison against rules 3 and 4 should remain in the paper. Restricting the main confirmatory claim to rule 2 must not become a reason to hide informative stronger-baseline comparisons.
+
+next_experiments_needed: None for the revised subgroup description. Broader conclusions require a balanced factorial evaluation of initial facing, turn direction and turn magnitude.
+
+Sentence 14 — Turn-side dependence
+
+claim_supported: partial
+ Confidence: medium
+what_results_support: The supplied low-facing subgroup results include positive turns but no corresponding negative-turn comparison sufficient to identify a turn-side effect.
+
+Consequently, turn-side dependence is not established.
+
+what_results_dont_support: The stronger statement that the dependence is inherently “not testable in this scene.”
+
+The supplied material does not establish whether scene geometry makes an opposite turn impossible, whether the generator excludes it, or whether it was simply omitted from the experimental design.
+
+missing_evidence: Scene geometry, trajectory-generation constraints and the reason the missing facing/turn combination cannot be instantiated.
+
+suggested_claim_revision:
+Whether the low-facing improvement depends on turn direction cannot be determined from the tested scene configurations.
+
+This is defensible without asserting an unverified structural impossibility.
+
+next_experiments_needed: Symmetric or mirrored scene configurations with positive and negative turns at matched initial facings. With experiments closed, wording alone is sufficient to report the limitation.
+
+Sentence 15 — Re-choice counts and delivery windows
+
+claim_supported: partial
+ Confidence: high
+what_results_support
+Observed delivery windows by re-choice count
+Stage1 under P-A, delivered rows; five seeds pooled
+
+0 re-choices
+
+1 re-choice
+
+2 re-choices
+
+
+0 s10 s20 s30 s40 sC staticC positive turnC_turn positive turn
+
+
+
+
+
+
+
+
+
+
+      
+
+
+
+
+Two-re-choice means were not supplied for the positive-turn groups.
+In the static low-facing subgroup, the observed mean delivery windows differ by only −0.2 and +0.7 s relative to rows with no re-choices.
+
+In the positive-turn subgroups, rows with one re-choice have longer observed mean delivery windows:
+- C: +7.8 s.
+- C_turn: +5.8 s.
+what_results_dont_support: Statistical equivalence of the static delivery windows or a causal conclusion that re-choices increase delivery time during positive turns.
+
+The re-choice count is an endogenous policy outcome. More difficult episodes could simultaneously cause re-choices and longer deliveries.
+
+Pooling seeds also does not establish independent replication of this relationship.
+
+missing_evidence: Group sample sizes, within-seed distributions, uncertainty estimates and controlled comparisons of re-choice interventions.
+
+suggested_claim_revision:
+Among delivered low-facing static rows on C, mean delivery windows were descriptively similar across zero, one and two re-choices (27.3, 27.1 and 28.0 s). In the corresponding positive-turn groups, rows with one re-choice had longer mean delivery windows than rows with none on both C and C_turn.
+
+Avoid “re-choices have no cost” and “re-choices cause delays.”
+
+next_experiments_needed: None for the revised descriptive result. A causal claim requires a controlled intervention enabling or disabling re-choices on comparable episodes.
+
+Sentence 16 — Limitations of the 70-degree angular threshold
+
+claim_supported: yes
+ Confidence: high
+what_results_support: As reported, the angular threshold originates from a conversation study involving nine seated participants and no handover task.
+
+The current study has no human participants and does not directly measure comfort, actual visual perception, preference or human experience.
+
+The threshold is therefore an operational measurement choice, not an independently validated criterion for acceptable robot handovers.
+
+what_results_dont_support: That remaining within ±70 degrees ensures human comfort, adequate visibility, ergonomic acceptability or handover safety.
+
+Conversely, exceeding 70 degrees is not demonstrated to make a handover unacceptable.
+
+missing_evidence: Handover-specific validation of the angular threshold, human-subject evidence and independent verification of the original cited study. I accept its provenance as supplied rather than as independently verified.
+
+suggested_claim_revision:
+The ±70-degree threshold is adopted as an operational angular-exposure metric from a small seated-conversation study. Its applicability to human–robot handovers has not been validated, and no conclusions regarding human comfort, visibility or preference are drawn.
+
+next_experiments_needed: None for reporting this limitation. A human-participant handover study would be required to validate the threshold as a meaningful human-centred outcome.
+
+4. Evaluation of the proposed headline
+
+claim_supported: partial
+ Confidence: high
+Original headline
+The frozen learned standoff policy met the locked primary against rule 2 only (time outside the ±70° limit −24.3 s on C_turn, −6.9 s on C, kinematic, five seeds); the contract was not shown to be needed; the monitor was never exercised.
+
+what_results_support
+The headline correctly emphasizes the learned policy instead of presenting the complete contract-and-monitor architecture as successful.
+
+Its principal numerical results are supported, and the negative conclusion concerning contract necessity is justified.
+
+It is also appropriate to print the delivery-duration results immediately alongside the primary results.
+what_results_dont_support
+Four aspects require revision:
+Original wording	Problem
+“Met the locked primary”	Formal adherence to the locked protocol remains unresolved because of the episode-count discrepancy.
+“Against rule 2 only”	Could imply that no improvements were observed against other rules, rather than that rule 2 was the locked reference.
+Primary differences without cohort qualification	Omits that the primary concerns episodes delivered by both deciders.
+“Monitor was never exercised”	Too broad; the withdrawal function was not exercised during Gazebo transfer, but separate scripted tests were attempted.
+
+missing_evidence
+Resolution of the protocol discrepancy, independent experiment-code auditing and clarification of the precise cohort used for each primary comparison.
+suggested_claim_revision
+Recommended headline for the paper:
+Across five frozen training seeds, the learned standoff policy under P-A met the pre-stated numerical primary threshold against rule 2 in the tested kinematic confirmation sets. Among feasible hand-extends episodes delivered by both deciders, mean outside-limit duration was reduced by 24.3 s on C_turn and 6.9 s on C. The corresponding post hoc reductions in total delivery duration were 28.2 s and 11.8 s. The commitment contract was not demonstrated to be necessary for meeting the reported criteria, and no withdrawal was requested during the Gazebo transfer runs.
+
+Include the 500-versus-1,000 discrepancy in the methods or protocol-deviation section.
+
+This version preserves the actual positive finding without implying an independently demonstrated angular-alignment improvement, successful recovery or generalized handover performance.
+next_experiments_needed
+None for the revised headline, provided the numerical records survive an integrity audit.
+
+The gaps in human validation, monitor effectiveness and selected-method transfer cannot be repaired through wording. They can only be acknowledged as limitations.
+
+5. Recommended hierarchy of scientific claims
+The paper should distinguish four levels of evidence.
+Level 1 — Main empirical finding
+The frozen learned policy meets the numerical primary threshold against rule 2 across the five tested training seeds in the kinematic simulator.
+Strongest supported finding.
+
+
+Level 2 — Negative mechanism finding
+The commitment contract is not demonstrated to be necessary for attaining the reported family criteria.
+Supported within the tested conditions.
+
+
+Level 3 — Restricted secondary evidence
+One P-AM configuration reproduces the direction of improvement in Gazebo. Post hoc analyses reveal delivery-duration dependence and subgroup-specific weaknesses.
+Descriptive and highly scoped.
+
+
+Level 4 — Unestablished claims
+Monitor effectiveness, recovery, contract superiority, selected-method transfer, physical-robot performance and human-centred benefits.
+Do not present as demonstrated contributions.
+
+
+6. Required actions with experiments closed
+The distinction between evidence gaps that can be addressed without running experiments and gaps that must remain limitations is important.
+Priority	Action	New experiment required?
+Critical	Resolve or disclose the 500-versus-1,000 protocol discrepancy	No
+Critical	Audit experiment code, metric computation and episode pairing	No
+Major	Reconcile the −15.87 s versus −31.74 s transfer threshold	No
+Major	Separate the P-AM transfer result from the unread P-A evaluation	No
+Major	Print delivery-window results alongside the primary	No
+Major	Preserve (q) annotations and common-delivery qualifications	No
+Major	Verify the reported failed gates and named deviation	No
+Major	Specify the aggregation procedure for outside-limit shares	No
+Major	Establish withdrawal effectiveness	Yes — remain unclaimed
+Major	Establish transfer of the selected P-A configuration	Yes — remain unclaimed
+Major	Establish human-centred validity of the angular threshold	Yes — remain unclaimed
+Major	Establish generalization to physical robots	Yes — remain unclaimed
+Minor	Replace equality language with descriptive similarity	No
+
+The authors should not introduce new acceptance thresholds, retrospectively reselect confirmation episodes or promote post hoc observations to confirmatory findings.
+7. Final reviewer verdict
+Result-to-claim verdictREVISE CLAIMS
+Retain the main empirical result. Narrow its interpretation and resolve the protocol documentation.
+
+Numerical evidence
+
+Consistent
+
+Mechanistic evidence
+
+Insufficient
+
+External validity
+
+Limited
+
+Confirmatory integrity
+
+Provisional
+
+Experiments must be reopened
+
+No, for narrowed claims
+
+
+The strongest aspect of this study is the consistency of the learned policy's measured primary improvement across five training seeds, two kinematic confirmation sets and three reaction-delay bands.
+
+The weakest aspect is that the primary does not isolate improved angular positioning from faster delivery, while the proposed commitment and monitoring mechanisms have not demonstrated their intended benefits.
+
+The most scientifically defensible interpretation is therefore:
+
+The learned policy consistently reduced the measured angular-exposure duration within the tested simulations, but the evidence does not establish whether this improvement primarily reflects better standoff positioning, shorter delivery, or their combination. The commitment contract was not shown to be necessary, and withdrawal effectiveness remains unestablished.
+
+I would accept that interpretation as supported by the supplied results, subject to the integrity audit and transparent reporting of protocol discrepancies. I would not accept a stronger claim that the proposed complete method produces better, safer or more human-friendly handovers.

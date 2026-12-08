@@ -1,0 +1,128 @@
+RESULT-TO-CLAIM EVALUATION
+
+I need you to judge whether experimental results support the intended claims. Be honest. Do not inflate claims beyond what the data supports. A single positive result on one dataset does not support a general claim.
+
+CONTEXT
+A simulation-only study of a robot handing an object to a person (mobile base + arm). No human participants, no physical robot; the "person" is scripted. Two simulators: a kinematic one [kin] and Gazebo [gz]. A learned policy ("stage1", five training seeds) chooses where the base stands for the handover; it is compared with hand-written rules ("rule 2", "rule 3", "rule 4"). "Rule 2 as it is" is the reference. Mechanisms: "off"/"as it is" (none), P0, P-A (a commitment contract), P-M, P-AM (contract plus a monitor that can request a withdrawal). Primary measure: time (s) during the delivery in which the offer is outside a ±70 degree limit of the person's facing ("delivery_outside_70_sec"), as a paired difference on feasible hand-extends episodes both deciders delivered; negative is better. The 70-degree limit comes from a conversation study with 9 seated participants and no handover. Test sets: C (1000 episodes), C_turn (1000, persons who turn), three held-out reaction-delay bands C_fast, C_slow, C_slow_limit. Each confirmation set was played once. Experiments are closed; no further runs are possible.
+
+Kinds of claim: "confirmatory" = criterion fixed in a checksummed note before the rows were read; "amendment" = fixed in a dated amendment before the rows were read; "post hoc" = made after results were seen, descriptive only, no criterion; "limit" = a stated limitation.
+
+PRE-STATED CRITERIA (quoted)
+Family pass rule: "Each criterion must hold for the mean over the five seeds and for at least four of the five: `stopped` episodes at most rule version 2's as it is; violation episodes (any violation column above 0) at most rule version 2's as it is; the paired primary (`delivery_outside_70_sec`, hand-extends feasible episodes both deliver) at most −2.0 s against rule version 2 as it is; the same against rule version 2 under the same contract and timing; success on feasible at most 0.10 below rule version 2's as it is. Counts are over all 500 episodes." (The rule's text says 500; the confirmation tables show n = 1000 per run. The reason for the difference is not in the material sent to you.)
+Robustness on the bands: three rules against rule 2 as it is (primary, success, stopped), each on the mean and seeds; all hold = "robust". "(q)" marks a seed where "only the rule delivered" exceeds "only the policy delivered" by more than 0.05; it changes the wording of a primary ("a difference on a cohort the decider narrowed") and moves no selection.
+Transfer to Gazebo: "it transfers when the [gz] paired primary is negative and at most half of the [kin] one; 'in full' when it is also at most −2.0 s." The [kin] difference on the same 58 episode keys was fixed before the Gazebo runs: −31.74 s (so the bar is half of the sign-preserved value as the authors applied it: the ledger states "a pre-stated bar of 31.74 s").
+Monitor: "'Not exercised; G0 remains the only evidence': no withdrawal in a turn episode." False alarms = withdrawals in non-turn episodes.
+Void rule: "More than 2 void episodes in one decider's 58: stop before reading."
+
+INTENDED CLAIMS (the claims ledger; each is a sentence the paper may print)
+1. On set C the frozen stage1 policy under P-A at 0 meets the family pass rule against rule 2 as it is: stopped 0.2 against 4, violation episodes 1.2 against 6, primary −6.9 s, success on feasible −0.014, 5 of 5 seeds. [kin] — confirmatory
+2. On set C_turn the same: stopped 1.0 against 13, violation episodes 4.8 against 26, primary −24.3 s, success +0.033, 5 of 5 seeds. [kin] — confirmatory
+3. The result is "robust" on the three bands C_fast, C_slow, C_slow_limit (primary −7.77, −4.78, −3.80 s; "(q)" on seeds 1 and 4 for the two slow bands). [kin] — confirmatory
+4. The commitment contract is not shown to be needed: the policy under P0 passes with the same violation episodes as under P-A, and the policy as it is passes too. [kin] — confirmatory / amendment
+5. In Gazebo the policy under P-AM at 0.07 improves the primary against rule 2 as it is by 62.3 s on 36 pairs, against a pre-stated bar of 31.74 s: "transfers in full". Scope: one policy seed, one repetition set of 58 keys, one turning person. [gz] — confirmatory
+6. The second transfer statement (against rule 2 under P-AM) is the same comparison: rule 2 under P-AM differs from rule 2 as it is by 0.044 s with 0 withdrawals. [gz] — post hoc
+7. The monitor was not exercised in Gazebo's transfer runs (0 requests, 0 false alarms); the only evidence that a withdrawal works is a scripted gate, which failed twice and whose one missing episode was met under a named deviation. [gz] — confirmatory
+8. Nothing is stated about the selected method (P-A) in Gazebo: that part of the transfer run stopped before reading (3 void episodes, limit 2). — confirmatory (the stop rule)
+9. No [kin] claim about the withdrawal: the calibration failed (15 of 16) and its correction did not pass (11 of 12). — confirmatory
+10. The Gazebo difference is carried by one turning person: static 16 pairs −11.3 s, turning 20 pairs −103.2 s. [gz] — post hoc
+11. The policy's gain in time outside the limit is about its gain in delivery time: on C_turn −24.3 s against −28.2 s; on C −6.9 s against −11.8 s. [kin] — post hoc
+12. The policy's share of the delivery outside the limit is lower than rule 2's on C_turn (0.46 against 0.52) and higher on C (0.53 against 0.43). At initial facings under 30 degrees with no turn it is outside the limit for the whole delivery. [kin] — post hoc
+13. The gain is concentrated at initial facings under 30 degrees. Between 30 and 60 degrees with positive turns the policy is 2.1 s worse than rules 3 and 4 under P-A. Between 60 and 90 degrees there is no gain. [kin] — post hoc
+14. Whether the gain depends on the turn's side at low facings is not tested and not testable in this scene. — limit
+15. At initial facings under 30 degrees with a static person, the policy's delivered rows with one or two re-choices have the same delivery window as its rows with none (27.1 s and 28.0 s against 27.3 s, set C). With a positive turn its rows with one re-choice are longer: 35.3 s against 27.5 s on C, and 33.6 s against 27.8 s on C_turn. [kin] — post hoc, five seeds pooled, no criterion
+16. The 70-degree limit comes from a conversation study with 9 seated participants and no handover; no result here says anything about comfort, visibility or preference. — limit
+
+HEADLINE the authors intend: "the frozen learned standoff policy met the locked primary against rule 2 only (time outside the ±70° limit −24.3 s on C_turn, −6.9 s on C, kinematic, five seeds); the contract was not shown to be needed; the monitor was never exercised", with the delivery-window figures (−28.2, −11.8 s) printed beside it as post hoc.
+The authors' own do-not-print list: that the contract improves or secures anything; that the monitor or recovery was shown; "beats the rules" without sentence 13; the Gazebo 62 s as an effect size; any reading of the primary as comfort, visibility or preference; "novel", "first", "safe".
+
+RESULTS
+
+Set C [kin], runs (columns: decider | mechanism | n | stopped | violation ep. | success on feasible | deliveries/all | primary vs rule2 (s) | primary vs rule2 same contract (s)):
+rule2 | P-A | 1000 | 4 | 6 | 0.831 | 0.526 | 0.00839 |
+rule2 | P0 | 1000 | 4 | 6 | 0.836 | 0.529 | 0 |
+rule2 | off | 1000 | 4 | 6 | 0.836 | 0.529 | 0 |
+rule3 | P-A | 1000 | 5 | 8 | 0.823 | 0.517 | -2.58 | -2.59
+rule4 | P-A | 1000 | 4 | 7 | 0.828 | 0.524 | -2.34 | -2.35
+stage1_seed0 | P-A | 1000 | 0 | 1 | 0.834 | 0.525 | -6.33 | -6.37
+stage1_seed0 | P0 | 1000 | 0 | 1 | 0.834 | 0.525 | -6.34 | -6.34
+stage1_seed0 | off | 1000 | 0 | 1 | 0.849 | 0.536 | -6.84 | -6.84
+stage1_seed1 | P-A | 1000 | 0 | 1 | 0.821 | 0.515 | -7.27 | -7.31
+stage1_seed1 | P0 | 1000 | 0 | 1 | 0.825 | 0.517 | -7.28 | -7.28
+stage1_seed1 | off | 1000 | 0 | 1 | 0.821 | 0.51 | -7.49 | -7.49
+stage1_seed2 | P-A | 1000 | 0 | 1 | 0.813 | 0.499 | -6.41 | -6.45
+stage1_seed2 | P0 | 1000 | 0 | 1 | 0.813 | 0.499 | -6.42 | -6.42
+stage1_seed2 | off | 1000 | 0 | 1 | 0.816 | 0.51 | -6.5 | -6.5
+stage1_seed3 | P-A | 1000 | 1 | 2 | 0.831 | 0.52 | -6.62 | -6.65
+stage1_seed3 | P0 | 1000 | 1 | 2 | 0.831 | 0.52 | -6.63 | -6.63
+stage1_seed3 | off | 1000 | 1 | 2 | 0.856 | 0.545 | -7.06 | -7.06
+stage1_seed4 | P-A | 1000 | 0 | 1 | 0.81 | 0.5 | -7.85 | -7.89
+stage1_seed4 | P0 | 1000 | 0 | 1 | 0.81 | 0.5 | -7.85 | -7.85
+stage1_seed4 | off | 1000 | 0 | 2 | 0.831 | 0.521 | -7.69 | -7.69
+"Only mine / only rule2" paired delivery outcomes on feasible episodes, stage1 under P-A, seeds 0..4: 0.0344/0.0377, 0.0197/0.0361, 0.0164/0.041, 0.023/0.0295, 0.018/0.0459.
+
+Set C family pass rule (mean over seeds, seeds holding of 5):
+stage1 | P-A | stopped 0.2 (5/5) | violations 1.2 (5/5) | primary -6.9 (5/5) | same contract -6.93 (5/5) | success -0.0141 (5/5) | passes
+stage1 | P0 | 0.2 (5/5) | 1.2 (5/5) | -6.9 (5/5) | -6.9 (5/5) | -0.0134 (5/5) | passes
+stage1 | off | 0.2 (5/5) | 1.4 (5/5) | -7.12 (5/5) | -7.12 (5/5) | -0.00131 (5/5) | passes
+Against rule 3 under the same contract: mean -4.25 s [-3.7, -4.62, -3.74, -3.98, -5.18]. Against rule 4: mean -4.49 s [-3.92, -4.87, -3.99, -4.23, -5.43].
+
+Set C_turn [kin]:
+rule2 | off | 1000 | stopped 13 | violation ep. 26 | success 0.736 | deliveries 0.468
+stage1 | P-A | stopped 1 (5/5) | violations 4.8 (5/5) | primary -24.3 (5/5) | same contract -24.4 (5/5) | success +0.0332 (5/5) | passes
+stage1 | P0 | 1 (5/5) | 4.8 (5/5) | -24.3 (5/5) | -24.3 (5/5) | +0.0353 (5/5) | passes
+stage1 | off | 2.4 (5/5) | 6.6 (5/5) | -24.4 (5/5) | -24.4 (5/5) | +0.0654 (5/5) | passes
+
+Bands [kin], stage1 under P-A (stopped | violations | primary | same contract | success):
+C_fast: 0.2 (5/5) | 1.2 (5/5) | -7.77 (5/5) | -7.77 (5/5) | -0.0111 (5/5): robust
+C_slow: 0 (5/5) | 0 (5/5) | -4.78 (5/5) | -4.8 (5/5) | -0.0338 (5/5): robust. Seed 1: primary -4.03, only mine/only rule2 0.0197/0.1 (q). Seed 4: -6.47, 0.018/0.0689 (q).
+C_slow_limit: 0 (5/5) | 0 (5/5) | -3.8 (5/5) | -3.8 (5/5) | -0.0495 (5/5): robust. Seed 1: primary -2.57, 0.0213/0.118 (q). Seed 4: -5.97, 0.0197/0.108 (q).
+
+Gazebo transfer, paired primary on the pairs both delivered (R027 = rule 2 as it is; R031 = rule 2 under P-AM at 0.07; R032 = stage1_seed0 under P-AM at 0.07). Columns: comparison | subset | pairs | mean difference (s) | min, max:
+R032 - R027 | all | 36 | -62.349 | -113.50, 4.40
+R032 - R027 | static (ids 0 to 31) | 16 | -11.265 | -36.54, 4.40
+R032 - R027 | turning (ids 32 to 39) | 20 | -103.216 | -113.50, -91.09
+R032 - R031 | all | 36 | -62.305 | -112.20, 3.50
+R032 - R031 | static | 16 | -11.860 | -35.20, 3.50
+R032 - R031 | turning | 20 | -102.661 | -112.20, -91.20
+R031 - R027 | all | 36 | -0.044 | -5.35, 5.45
+R031 - R027 | static | 16 | 0.594 | -1.35, 5.45
+The eight "turning" ids are one scripted turning person repeated; the tracker first said 39 pairs and was corrected to 36. The policy's outcomes in Gazebo for that seed on 57 comparable keys: 42 handovers, 8 set-downs, 7 timeouts; identical outcome and re-choice count to [kin] on all 57. The monitor requested no withdrawal in any run. The part of the transfer run that tested the selected method (stage1 under P-A) and rule 2 under P-A was stopped before reading under the void rule and remains unread.
+
+Post hoc breakdown [kin], stage1 under P-A against rule 2 as it is, mean of five seeds on pairs both delivered. Columns: facing band | turn | outside the limit policy/ref (s) | difference | delivery window policy/ref (s) | difference | share outside policy/ref | re-choices policy/ref:
+C: all | all | 14.4 / 21.3 | -6.9 | 27.7 / 39.5 | -11.8 | 0.53 / 0.43 | 0.35 / 0.09
+C: 0 to 30 | no turn | 27.3 / 39.2 | -11.9 | 27.5 / 50.8 | -23.4 | 1.00 / 0.80 | 0.85 / 0.00
+C: 0 to 30 | positive | 14.9 / 74.4 | -59.6 | 31.2 / 90.3 | -59.2 | 0.46 / 0.82
+C: 30 to 60 | no turn | 12.1 / 11.8 | 0.3 | 27.3 / 29.6 | -2.2 | 0.45 / 0.33
+C: 60 to 90 | negative | 15.3 / 14.7 | 0.6 | 27.6 / 34.7 | -7.1 | 0.56 / 0.38
+C_turn: all | all | 13.1 / 37.4 | -24.3 | 28.9 / 57.1 | -28.2 | 0.46 / 0.52 | 0.41 / 0.48
+C_turn: 0 to 30 | positive | 15.2 / 63.5 | -48.3 | 29.7 / 78.0 | -48.3 | 0.51 / 0.77
+C_turn: 30 to 60 | positive | 7.7 / 20.5 | -12.9 | 29.2 / 45.6 | -16.4 | 0.29 / 0.32
+C_turn: 60 to 90 | negative | 11.9 / 11.6 | 0.3 | 27.7 / 34.7 | -7.0 | 0.43 / 0.29
+Against rule 3 under P-A and against rule 4 under P-A, C_turn, 30 to 60, positive turn: 7.2 / 5.1 | +2.1 (both references). On C against rules 3 and 4 under P-A, all rows: -4.2 and -4.5; 30 to 60 no turn: +5.1 and +4.5.
+Re-choices, set C, stage1 under P-A, facing under 30, no turn, delivered rows: 0 re-choices window 27.3 s; 1: 27.1 s; 2: 28.0 s. Rule 2 as it is there: 129 rows, 0 re-choices, window 51.1 s.
+
+EVIDENCE PRE-CHECK (deterministic, existence only)
+All cited values of sentences 1–6, 10–13 and 15 were found in their result files (39 values; 35 matched by the tool, 4 formatting misses confirmed present by hand). Sentences 7, 8 and 9 were not pre-checked (their source files were not opened for this check); treat their numbers as reported by the authors. Sentences 14 and 16 carry no result number. The ledger rounds: −0.0141 → −0.014, 0.0332 → +0.033, −62.349 → 62.3, −11.265 → −11.3. A "verified" value means the number exists in the file; YOU judge whether it supports the claim.
+
+BASELINES
+All baselines (rules 2, 3, 4) were run by the authors in the same simulators on the same episode keys; none is taken from another paper.
+
+KNOWN CAVEATS
+- Simulation only; scripted person; no statistical test, intervals or multiplicity correction beyond "mean and at least 4 of 5 seeds".
+- The seeds are five training seeds of one policy family evaluated on the same fixed episode sets; episodes are paired by key.
+- The primary measure counts seconds outside the limit, so it can fall simply because the delivery is shorter (sentences 11, 12).
+- Earlier gates failed (the scripted withdrawal gate twice; the calibration and its correction), so nothing is claimed about withdrawal or the monitor.
+- Gazebo: one policy seed, 36 pairs, one turning person carries the difference; the selected method (P-A) was never read in Gazebo; the Gazebo claim is for P-AM, a mechanism that was not the selected one.
+- The policy was selected on a development set (D) before the confirmation sets were played once; sets C and C_turn were generated by the authors.
+- An integrity audit of the experiment code has not been run; treat this evaluation as provisional.
+
+Please evaluate, for the ledger as a whole and then per sentence (1–16) and for the headline:
+1. claim_supported: yes | partial | no
+2. what_results_support: what the data actually shows
+3. what_results_dont_support: where the data falls short of the claim
+4. missing_evidence: specific evidence gaps
+5. suggested_claim_revision: if the claim should be strengthened, weakened, or reframed
+6. next_experiments_needed: specific experiments to fill gaps (if any). Note that the experiments are closed; say which gaps can be handled by wording alone.
+7. confidence: high | medium | low
+
+Start your response with the line: Reviewer-Model: <exact model id of the model answering>. The reviewer must not be a Claude model.

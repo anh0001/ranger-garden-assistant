@@ -1,0 +1,58 @@
+THIRD ROUND: THE FULL BY-BAND TABLE (rows I had left out) AND THE RECORD BEHIND SENTENCE 14
+
+In round 1 I sent only some rows of the post hoc by-band table. Sentences 12, 13 and 14 were therefore judged on less than the record holds. Below is the table in full for the comparison against rule 2 as it is, the full table against rule 3 under P-A, the rows against rule 4 under P-A that differ, and the passage of the authors' note behind sentence 14. Please give revised verdicts for sentences 11, 12, 13 and 14 only, say whether the rows you had not seen change anything else, and propose wording for sentence 13 that the full table supports. Do not assume the earlier wording should survive.
+
+How the table is built (from its header): "Mean of the five seeds, on the pairs both deciders delivered. 'policy / ref' gives each decider's own mean. The share is time outside the limit divided by the delivery window, per row." [kin], stage1 under P-A at 0, post hoc, no criterion. In these sets the turn's sign is fixed by the initial facing in the generator: persons at low initial facings turn positive only.
+
+Columns: initial facing (deg) | turn | pairs per seed | outside the limit, policy / ref (s) | difference (s) | delivery window, policy / ref (s) | difference (s) | share outside, policy / ref | re-choices, policy / ref
+
+SET C, against rule 2 as it is
+all | all | 460, 462, 459, 465, 464 | 14.4 / 21.3 | -6.9 | 27.7 / 39.5 | -11.8 | 0.53 / 0.43 | 0.35 / 0.09
+0 to 30 | no turn | 123, 128, 122, 127, 128 | 27.3 / 39.2 | -11.9 | 27.5 / 50.8 | -23.4 | 1.00 / 0.80 | 0.85 / 0.00
+0 to 30 | positive | 27, 27, 27, 28, 27 | 14.9 / 74.4 | -59.6 | 31.2 / 90.3 | -59.2 | 0.46 / 0.82 | 0.71 / 0.62
+30 to 60 | no turn | 163, 162, 163, 163, 163 | 12.1 / 11.8 | 0.3 | 27.3 / 29.6 | -2.2 | 0.45 / 0.33 | 0.12 / 0.00
+30 to 60 | positive | 17, 16, 17, 17, 16 | 9.1 / 11.9 | -2.8 | 27.3 / 33.7 | -6.4 | 0.34 / 0.31 | 0.18 / 0.34
+30 to 60 | negative | 9, 9, 9, 9, 9 | 19.9 / 43.2 | -23.4 | 27.8 / 59.3 | -31.5 | 0.72 / 0.64 | 0.11 / 0.56
+60 to 90 | no turn | 101, 101, 101, 101, 101 | 2.3 / 1.2 | 1.2 | 27.6 / 28.0 | -0.4 | 0.09 / 0.04 | 0.08 / 0.03
+60 to 90 | positive | 1, 0, 1, 1, 1 | 3.3 / 1.4 | 1.9 | 43.6 / 37.2 | 6.4 | 0.07 / 0.04 | 1.00 / 1.00
+60 to 90 | negative | 19, 19, 19, 19, 19 | 15.3 / 14.7 | 0.6 | 27.6 / 34.7 | -7.1 | 0.56 / 0.38 | 0.15 / 0.53
+
+SET C, against rule 3 under P-A
+all | all | 457, 459, 456, 462, 461 | 14.4 / 18.7 | -4.2 | 27.7 / 37.7 | -10.0 | 0.53 / 0.40 | 0.35 / 0.11
+0 to 30 | no turn | 123, 128, 122, 127, 128 | 27.3 / 37.5 | -10.3 | 27.5 / 49.7 | -22.2 | 1.00 / 0.79 | 0.85 / 0.00
+0 to 30 | positive | 27, 27, 27, 28, 27 | 14.9 / 70.7 | -55.8 | 31.2 / 86.8 | -55.6 | 0.46 / 0.80 | 0.71 / 0.62
+30 to 60 | no turn | 163, 162, 163, 163, 163 | 12.1 / 7.0 | 5.1 | 27.3 / 26.5 | 0.9 | 0.45 / 0.27 | 0.12 / 0.00
+30 to 60 | positive | 16, 15, 16, 16, 15 | 8.6 / 6.0 | 2.7 | 27.2 / 30.5 | -3.3 | 0.32 / 0.22 | 0.14 / 0.42
+30 to 60 | negative | 9, 9, 9, 9, 9 | 19.9 / 43.2 | -23.4 | 27.8 / 59.3 | -31.5 | 0.72 / 0.64 | 0.11 / 0.56
+60 to 90 | no turn | 99, 99, 99, 99, 99 | 2.3 / 1.1 | 1.2 | 27.6 / 28.2 | -0.5 | 0.09 / 0.04 | 0.08 / 0.10
+60 to 90 | positive | 1, 0, 1, 1, 1 | 3.3 / 1.4 | 1.9 | 43.6 / 37.2 | 6.4 | 0.07 / 0.04 | 1.00 / 1.00
+60 to 90 | negative | 19, 19, 19, 19, 19 | 15.3 / 11.0 | 4.2 | 27.6 / 31.1 | -3.4 | 0.56 / 0.37 | 0.15 / 0.63
+SET C, against rule 4 under P-A: all -4.5 (window -10.2); 0 to 30 no turn -10.3; 0 to 30 positive -55.8; 30 to 60 no turn +4.5; other rows identical to the rule 3 table.
+
+SET C_turn, against rule 2 as it is
+all | all | 425, 422, 413, 424, 412 | 13.1 / 37.4 | -24.3 | 28.9 / 57.1 | -28.2 | 0.46 / 0.52 | 0.41 / 0.48
+0 to 30 | positive | 177, 176, 165, 176, 176 | 15.2 / 63.5 | -48.3 | 29.7 / 78.0 | -48.3 | 0.51 / 0.77 | 0.71 / 0.58
+30 to 60 | positive | 83, 82, 83, 83, 71 | 7.7 / 20.5 | -12.9 | 29.2 / 45.6 | -16.4 | 0.29 / 0.32 | 0.35 / 0.55
+30 to 60 | negative | 43, 43, 43, 43, 43 | 18.5 / 37.6 | -19.0 | 28.2 / 56.8 | -28.6 | 0.65 / 0.55 | 0.17 / 0.42
+60 to 90 | positive | 3, 2, 3, 3, 3 | 4.0 / 1.5 | 2.4 | 29.9 / 35.1 | -5.2 | 0.15 / 0.04 | 0.40 / 0.73
+60 to 90 | negative | 119, 119, 119, 119, 119 | 11.9 / 11.6 | 0.3 | 27.7 / 34.7 | -7.0 | 0.43 / 0.29 | 0.09 / 0.30
+
+SET C_turn, against rule 3 under P-A
+all | all | 419, 416, 407, 418, 406 | 13.0 / 33.7 | -20.7 | 28.9 / 53.9 | -25.0 | 0.46 / 0.49 | 0.41 / 0.52
+0 to 30 | positive | 175, 174, 163, 174, 174 | 15.2 / 61.7 | -46.5 | 29.8 / 76.3 | -46.6 | 0.51 / 0.75 | 0.71 / 0.63
+30 to 60 | positive | 79, 78, 79, 79, 67 | 7.2 / 5.1 | 2.1 | 29.3 / 33.1 | -3.8 | 0.27 / 0.18 | 0.35 / 0.58
+30 to 60 | negative | 43, 43, 43, 43, 43 | 18.5 / 37.6 | -19.0 | 28.2 / 56.8 | -28.6 | 0.65 / 0.55 | 0.17 / 0.42
+60 to 90 | positive | 3, 2, 3, 3, 3 | 4.0 / 1.5 | 2.4 | 29.9 / 35.1 | -5.2 | 0.15 / 0.04 | 0.40 / 0.73
+60 to 90 | negative | 119, 119, 119, 119, 119 | 11.9 / 11.0 | 0.9 | 27.7 / 34.3 | -6.6 | 0.43 / 0.29 | 0.09 / 0.34
+SET C_turn, against rule 4 under P-A: all -21.2 (window -25.5); 0 to 30 positive -47.4; 60 to 90 negative +0.3; other rows identical to the rule 3 table.
+
+Note, as the table prints it: in the 30 to 60 negative-turn rows the reference columns against rule 3 and rule 4 under P-A are the same as against rule 2 as it is (43.2; 37.6).
+
+SENTENCE 13 as it stands in the ledger: "The gain is concentrated at initial facings under 30 degrees. Between 30 and 60 degrees with positive turns the policy is 2.1 s worse than rules 3 and 4 under P-A. Between 60 and 90 degrees there is no gain. [kin]" (post hoc)
+
+THE RECORD BEHIND SENTENCE 14 (quoted from the authors' note)
+"The scene cannot hold the reversed turn. In the scene's configuration the chair does not rotate: the backrest keep-out and the armrests are fixed world rectangles, and only the person's facing turns. The start facing 0 'faces the table', and the candidate bearings are ±60 and ±90 'because the table blocks the front'. [...] A reversed turn would end between about −57 and 147 degrees, which is a torso turned through an armrest or the backrest. (Read by a reviewer from the configuration; the seat position was inferred, not read.)"
+"Counted from C_turn's 1000 played specs, with the reversed final facing = initial facing minus the played change: 0 to 30, positive: 355 persons, 9 would end inside 0 to 90, 346 outside. 30 to 60, positive: 225, 123 inside, 102 outside. 30 to 60, negative: 91, 0 inside. 60 to 90, positive: 7, 7 inside. 60 to 90, negative: 322, 0 inside."
+"In training and in sets D, C and C_turn the turn's sign is fixed by the initial facing. A standoff chosen at a low initial facing followed by a negative turn was never played, and it cannot be played in this scene without leaving the chair's fixed geometry. Whether the policy's gain at low facings depends on the turn's side is not tested and not testable in this scene. A test needs a scene whose chair turns with the person or is symmetric about the person."
+
+Start your response with the line: Reviewer-Model: <exact model id>.

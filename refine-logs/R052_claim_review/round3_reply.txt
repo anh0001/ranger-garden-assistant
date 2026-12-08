@@ -1,0 +1,421 @@
+Reviewer-Model: GPT-6.2
+Round 3 — Revised Result-to-Claim Evaluation
+The full table materially strengthens the evidence behind sentence 13. It resolves the missing subgroup-count issue identified in Round 1, establishes that the aggregate improvement is predominantly associated with low initial facings, and reveals an additional substantial improvement in the 30–60° negative-turn subgroup.
+
+The record behind sentence 14 also strengthens the stated limitation, although it does not conclusively establish physical impossibility for every reversed-turn configuration.
+1. Revised verdicts
+Sentence	Previous verdict	Revised verdict	Confidence
+11. Primary gain versus delivery-time gain	Partial	Partial	High
+12. Outside-limit share	Partial	Partial	High
+13. Gain concentrated at low facings	Partial	Partial	High
+14. Turn-side dependence not testable	Partial	Partial	High
+
+Although the categorical verdicts remain unchanged, the remaining objections are substantially narrower. All four sentences can be made fully supported through wording revisions alone.
+
+2. Sentence 11 — Primary gain versus delivery-time gain
+claim_supported: partial | confidence: high
+what_results_support
+The full table strengthens the interpretation that the primary improvement is closely associated with delivery duration, particularly in low-facing positive-turn scenarios.
+Set and subgroup	Outside-limit difference	Delivery-window difference
+C, all	−6.9 s	−11.8 s
+C_turn, all	−24.3 s	−28.2 s
+C, 0–30°, positive	−59.6 s	−59.2 s
+C_turn, 0–30°, positive	−48.3 s	−48.3 s
+C, 30–60°, negative	−23.4 s	−31.5 s
+C_turn, 30–60°, negative	−19.0 s	−28.6 s
+
+Outside-limit reduction versus delivery-time reduction
+Selected subgroups, against rule 2 as it is. Magnitudes in seconds.
+Outside-limit reduction
+
+Delivery-time reduction
+
+C, all
+
+
+6.9
+
+
+
+11.8
+
+
+C_turn, all
+
+
+24.3
+
+
+
+28.2
+
+
+C, 0–30°, positive turn
+
+
+59.6
+
+
+
+59.2
+
+
+C_turn, 0–30°, positive turn
+
+
+48.3
+
+
+
+48.3
+
+
+C, 30–60°, negative turn
+
+
+23.4
+
+
+
+31.5
+
+
+C_turn, 30–60°, negative turn
+
+
+19.0
+
+
+
+28.6
+
+
+
+The correspondence is particularly striking in the low-facing positive-turn subgroups. On C_turn, both reductions are exactly 48.3 s at the reported precision.
+what_results_dont_support
+The data still do not establish that shorter delivery duration causally explains the primary improvement.
+
+Indeed, the full table contains counterexamples: at high initial facings, shorter deliveries sometimes coexist with increased outside-limit duration. Delivery duration alone is therefore insufficient to explain the complete pattern.
+
+The original phrase “about its gain in delivery time” also remains imprecise for the aggregate result on C.
+missing_evidence
+A duration-controlled analysis or intervention separating the effects of delivery duration and angular positioning.
+suggested_claim_revision
+The reductions in outside-limit duration were accompanied by reductions in delivery duration: −24.3 versus −28.2 s on C_turn and −6.9 versus −11.8 s on C. In the low-facing positive-turn subgroups, the two reductions were nearly identical.
+
+next_experiments_needed
+None for the revised descriptive claim. Causal attribution would require additional experiments and should remain unclaimed.
+
+Verdict after wording revision: yes.
+
+3. Sentence 12 — Share of delivery outside the angular limit
+claim_supported: partial | confidence: high
+what_results_support
+The table header resolves my previous uncertainty about the share calculation: it is calculated per row as outside-limit duration divided by the delivery window.
+
+Consequently, the mean of those shares need not equal the ratio of the two reported mean durations. That earlier objection is withdrawn.
+
+The full table also reveals a considerably clearer pattern.
+Change in outside-limit share
+Policy minus rule 2 as it is, in percentage points. Negative is favourable to the policy.
+Lower share
+
+Higher share
+
+
+The policy has a higher outside-limit share in seven of eight subgroups on C and three of five subgroups on C_turn.
+
+The strongest proportional improvements occur specifically in the low-facing positive-turn subgroups.
+
+This reinforces the limitation that improvements in absolute outside-limit duration do not consistently correspond to improvements in proportional angular exposure.
+what_results_dont_support
+The remaining objection is narrow: the reported share of 1.00 does not establish that every low-facing static episode was outside the limit for literally its entire delivery.
+
+The value is rounded, and the policy's reported mean outside-limit duration is 27.3 s against a mean delivery window of 27.5 s.
+missing_evidence
+Only unrounded shares and episode-level values if the authors wish to retain the literal phrase “the whole delivery.”
+
+The aggregation-method evidence gap is now resolved.
+suggested_claim_revision
+The policy's mean share of delivery outside the limit was lower than rule 2's on C_turn (0.46 versus 0.52) but higher on C (0.53 versus 0.43). At initial facings below 30° with no turn, the policy spent approximately its entire delivery outside the limit.
+
+next_experiments_needed
+None. Wording alone resolves the outstanding objection.
+
+Verdict after wording revision: yes.
+
+4. Sentence 13 — Where the gain is concentrated
+claim_supported: partial | confidence: high
+
+This sentence benefits most from the additional evidence. However, I would revise its structure rather than simply retain the original wording.
+4.1. Is the gain concentrated at low initial facings?
+Yes. The subgroup counts now support this statement quantitatively.
+
+Using the reported subgroup mean differences and total common-delivery pair counts across the five seeds, I calculated approximate contributions to the aggregate primary reduction.
+Approximate contribution of low-facing episodes
+Stage1 P-A versus rule 2 as it isSet C98%
+Of aggregate net reduction
+
+
+33.1% of common-delivery pairs
+
+Set C_turn83%
+Of aggregate net reduction
+
+
+41.5% of common-delivery pairs
+
+
+
+Approximate decomposition using rounded subgroup means and pair counts. These are contributions to net reductions, not causal effect estimates or independent sample counts.
+For C:
+\[
+\frac{628(11.9)+136(59.6)}
+{2310(6.9)}
+\approx 97.7\%
+\]
+
+For C_turn:
+\[
+\frac{870(48.3)}
+{2096(24.3)}
+\approx 82.5\%
+\]
+
+Because the published means are averaged over seeds, these pooled-count calculations are approximations rather than exact decompositions. Nevertheless, they are sufficiently clear to support the qualitative concentration claim.
+
+My previous objection concerning missing subgroup counts is withdrawn.
+4.2. The previously omitted middle-facing negative-turn results are important
+The gain is predominantly concentrated below 30°, but it is not confined to low initial facings.
+
+The 30–60° negative-turn subgroups show substantial reductions against all three references:
+Set	Against rule 2 off	Against rule 3 P-A	Against rule 4 P-A
+C	−23.4 s	−23.4 s	−23.4 s
+C_turn	−19.0 s	−19.0 s	−19.0 s
+
+These observations deserve inclusion in sentence 13.
+
+However, the identical reference values across these rows mean that the three baseline comparisons should not be presented as three independent confirmations of the finding.
+
+The middle-facing negative-turn result is also another example of reduced absolute outside-limit duration accompanied by a higher outside-limit share.
+4.3. The complete subgroup pattern
+Primary difference across all facing and turn subgroups
+Seconds. Negative values favour the learned policy; positive values favour the reference.
+Set CSet C_turn
+
+Facing / turn	Rule 2	Rule 3	Rule 4
+0–30° Static	'-11.9	'-10.3	'-10.3
+0–30° Positive	'-59.6	'-55.8	'-55.8
+30–60° Static	'+0.3	'+5.1	'+4.5
+30–60° Positive	'-2.8	'+2.7	'+2.7
+30–60° Negative	'-23.4	'-23.4	'-23.4
+60–90° Static	'+1.2	'+1.2	'+1.2
+60–90° Positive	'+1.9	'+1.9	'+1.9
+60–90° Negative	'+0.6	'+4.2	'+4.2
+
+Rule 2 as it is; rules 3 and 4 under P-A. Each comparison uses its own common-delivery cohort.
+The complete results establish four distinct observations:
+- 0–30°: Consistent primary reductions against all three references in the tested subgroups.
+- 30–60°, negative turns: Substantial reductions against all three references.
+- 30–60°, positive turns: The policy improves upon rule 2 but is worse than rules 3 and 4. The disadvantage is +2.7 s on C and +2.1 s on C_turn.
+- 60–90°: Every reported subgroup mean difference is positive against every reference. There is no observed subgroup mean gain.
+The original high-facing statement is therefore supported by the full table, rather than only by the negative-turn rows previously supplied.
+
+Nevertheless, the high-facing positive-turn subgroups contain very few common-delivery pairs, especially on C, so they should not support a strong generalization.
+what_results_dont_support
+The full table still does not establish a causal effect of initial facing alone, independent of turn direction, scene geometry and delivery duration.
+
+Also, the original sentence's +2.1 s disadvantage requires an explicit reference to C_turn. The corresponding result on C is +2.7 s.
+missing_evidence
+No substantial missing evidence for a revised descriptive claim. Independent variation of facing and turn direction would be needed for a causal interpretation.
+Recommended replacement for sentence 13
+The aggregate primary reduction was concentrated at initial facings below 30°, although substantial reductions also occurred at 30–60° with negative turns (−23.4 s on C and −19.0 s on C_turn against all three references). At 30–60° with positive turns, the policy improved upon rule 2 as it is but was worse than rules 3 and 4 under P-A by 2.7 s on C and 2.1 s on C_turn. At 60–90°, no reported subgroup showed a mean primary reduction against any of the three references. [kin, post hoc]
+
+This version preserves the concentration finding while acknowledging the previously omitted middle-facing improvement and the baseline-dependent results.
+next_experiments_needed
+None for this revised claim.
+
+Verdict after wording revision: yes.
+
+5. Sentence 14 — Turn-side dependence and scene geometry
+claim_supported: partial | confidence: high
+what_results_support
+The authors' note establishes that the missing low-facing negative-turn condition is not merely an oversight in reporting.
+
+The study's configuration includes a fixed chair, fixed backrest and armrest geometry, and a generator that produces positive turns only at low initial facings. The relevant counterfactual was absent from training, development and confirmation episodes.
+
+The reversal-count analysis also provides evidence that reversing the played trajectories is generally incompatible with the nominal facing range.
+Reversing the played turning trajectories
+C_turn, all 1,000 episode specifications
+Within 0–90°
+
+Outside 0–90°
+
+0–30°, positive
+
+355 specs
+
+
+
+9 within
+346 outside
+
+30–60°, positive
+
+225 specs
+
+
+
+123 within
+102 outside
+
+30–60°, negative
+
+91 specs
+
+
+0 within
+91 outside
+
+60–90°, positive
+
+7 specs
+
+
+7 within
+0 outside
+
+60–90°, negative
+
+322 specs
+
+
+0 within
+322 outside
+
+
+97.5%
+Of low-facing positive-turn episode specifications would end outside the nominal facing range if their turn were reversed.
+The low-facing comparison is structurally absent from the existing experimental design. Consequently, whether turn direction explains or moderates the low-facing gain cannot be established.
+what_results_dont_support
+I retain one objection to the absolute phrase “not testable in this scene.”
+
+Of the 355 low-facing positive-turn specifications, nine would remain within the nominal 0–90° facing range if reversed.
+
+This does not prove that those nine are physically feasible. They could still conflict with the fixed armrest or backrest geometry. But it also means that the facing-range calculation alone cannot establish universal infeasibility.
+
+Furthermore:
+- The seat position was inferred rather than directly read from the configuration.
+- The relationship between the nominal facing range and actual torso clearance has not been established by a collision analysis.
+- The note establishes a generator restriction more directly than a physical impossibility.
+A smaller reversed turn might also be possible in the same scene, even if it would not constitute an exact matched reversal of the original trajectory.
+missing_evidence
+A direct geometrical or collision-based feasibility analysis of the nine remaining reversed-turn specifications, and evidence that the relevant reversed trajectories cannot be instantiated without modifying the scene.
+suggested_claim_revision
+Whether the low-facing gain depends on turn direction was not tested. The current scene generator produces only positive turns at low initial facings, and reversing the played trajectories would place 346 of 355 low-facing turning specifications outside the nominal facing range. The existing experimental design therefore does not permit a matched assessment of turn-side dependence; a scene with symmetric or rotating chair geometry would enable such an assessment.
+
+This is stronger than my Round 1 recommendation because it acknowledges the documented geometry and generator restriction, while avoiding an unproven universal impossibility claim.
+next_experiments_needed
+None for reporting the limitation. Testing turn-side dependence would require a suitable counterfactual design, preferably with mirrored or symmetric geometry.
+
+Verdict after wording revision: yes.
+
+6. Do the newly supplied rows change anything else?
+Yes, in three respects, although none changes the formal confirmatory verdicts from Round 2.
+A. The aggregate comparisons against rules 3 and 4 are stronger than previously documented
+The full C_turn results establish favourable aggregate primary differences against both additional baselines.
+Aggregate primary reduction against all three references
+Magnitudes in seconds; larger values favour the policy.
+C
+
+C_turn
+
+Rule 2 as it is
+
+
+6.9 s
+
+
+
+24.3 s
+
+
+Rule 3 under P-A
+
+
+4.2 s
+
+
+
+20.7 s
+
+
+Rule 4 under P-A
+
+
+4.5 s
+
+
+
+21.2 s
+
+
+
+This supports an additional descriptive observation that the policy had lower aggregate outside-limit duration against all three tested references on both sets.
+
+It does not establish a formal family pass against rules 3 and 4, since these were not the locked reference for that criterion. Their comparisons also use different common-delivery cohorts.
+
+I would report this observation rather than allow the phrase “against rule 2 only” to suggest that the other aggregate comparisons were unsuccessful.
+B. The distinction between absolute and proportional angular exposure becomes more important
+The full table shows that favourable primary differences can coexist with unfavourable outside-limit shares across several subgroups, not just the static low-facing subgroup.
+
+The new middle-facing negative-turn rows are particularly informative:
+Set	Primary difference	Delivery-window difference	Share change
+C	−23.4 s	−31.5 s	0.64 → 0.72
+C_turn	−19.0 s	−28.6 s	0.55 → 0.65
+
+This strengthens the case for retaining both the absolute duration and proportional exposure results in the discussion.
+
+It does not invalidate the locked primary metric.
+C. Two outstanding evidence gaps are resolved
+Previous required action	Revised status
+Obtain subgroup pair counts to establish concentration	Resolved
+Specify how outside-limit shares are calculated	Resolved
+Establish the basis for the missing reversed-turn condition	Substantially resolved
+Establish universal geometric infeasibility of reversed turns	Unresolved; avoid absolute wording
+Report middle-facing negative-turn improvements	Newly required
+Distinguish C and C_turn in positive-turn comparisons against rules 3 and 4	Newly required
+
+No change is warranted to the confirmatory findings, contract conclusion, Gazebo transfer verdict or monitor limitations.
+
+7. Final Round 3 verdict
+Overall recommendation — unchanged from Round 2ACCEPT WITH MINOR CLAIM REVISIONS
+
+Low-facing concentration
+
+Quantitatively supported
+
+Middle-facing negative-turn gain
+
+Supported
+
+No high-facing subgroup gain
+
+Supported
+
+Turn-side dependence
+
+Unidentified
+
+Additional experiments required
+
+No
+
+
+The complete table produces a more informative scientific finding than the original sentence 13: the learned policy's improvement is scenario-dependent and baseline-dependent, rather than uniformly distributed across initial facings and turning behaviours.
+
+The results are predominantly favourable at low facings, also favourable for middle-facing negative turns, mixed for middle-facing positive turns, and unfavourable in every reported high-facing subgroup.
+
+That pattern deserves to be stated explicitly. It is more informative and more defensible than a broad claim of improved standoff positioning.
+
+All four reviewed sentences can receive a yes verdict after the proposed wording revisions. The experiments need not be reopened. The evaluation remains provisional pending the experiment-code integrity audit; my additional quantitative decomposition uses the supplied rounded means and pair counts, not independently inspected raw episode data.
