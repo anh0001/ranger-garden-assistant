@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<!--
+  Two close cameras for looking at a person model (launch/person_look.launch.py,
+  tools/person_look.py). Spawned at the person's place with yaw 0, so the
+  sensor poses are relative to the person: +x is the facing at facing 0, +y
+  the person's left, z from the floor. Static, no collision, nothing else.
+
+    front  0.78 m from the head, ahead and to the left: the face and the lap
+    side   1.7 m to the left, where the robot stands in a left-hand handover:
+           the whole body and the hand marker
+
+  The scene's own wide camera (models/video_rig_small_house.sdf) gives the
+  far view of the videos.
+-->
+<sdf version="1.8">
+  <model name="person_look_rig">
+    <static>true</static>
+    <link name="link">
+      <sensor name="front_cam" type="camera">
+        <pose>0.55 0.55 1.20 0 0.311 -2.356</pose>
+        <always_on>true</always_on>
+        <update_rate>10</update_rate>
+        <topic>person_look/front</topic>
+        <camera>
+          <horizontal_fov>1.2</horizontal_fov>
+          <image><width>1280</width><height>720</height><format>R8G8B8</format></image>
+          <clip><near>0.05</near><far>30</far></clip>
+        </camera>
+      </sensor>
+      <sensor name="side_cam" type="camera">
+        <pose>0.45 1.60 1.15 0 0.270 -1.756</pose>
+        <always_on>true</always_on>
+        <update_rate>10</update_rate>
+        <topic>person_look/side</topic>
+        <camera>
+          <horizontal_fov>1.2</horizontal_fov>
+          <image><width>1280</width><height>720</height><format>R8G8B8</format></image>
+          <clip><near>0.05</near><far>30</far></clip>
+        </camera>
+      </sensor>
+    </link>
+  </model>
+</sdf>
