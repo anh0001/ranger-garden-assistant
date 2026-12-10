@@ -27,7 +27,7 @@ baseline, handover_safety or the video recorder.
 import importlib.util
 from pathlib import Path
 
-from launch import LaunchDescription
+from launch import LaunchDescription, Substitution
 from launch.actions import (
     DeclareLaunchArgument,
     EmitEvent,
@@ -37,7 +37,7 @@ from launch.actions import (
 )
 from launch.event_handlers import OnProcessExit, OnProcessIO
 from launch.events import Shutdown
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
@@ -104,15 +104,24 @@ def video_arguments() -> list[DeclareLaunchArgument]:
     ]
 
 
+class DeciderTitle(Substitution):
+    """The video's title: TITLE, then the rule version or the policy file's stem, the mechanism."""
+
+    def describe(self) -> str:
+        return "DeciderTitle()"
+
+    def perform(self, context) -> str:
+        def value(name: str) -> str:
+            return LaunchConfiguration(name).perform(context)
+
+        weights, mechanism = value("policy_weights"), value("mechanism")
+        decider = Path(weights).stem if weights else f"rule {value('rule_version')}"
+        return TITLE + decider + ("" if mechanism == "off" else f", {mechanism}")
+
+
 def title() -> ParameterValue:
-    """Return the video's title: the decider (rule version or policy file stem, mechanism)."""
-    weights = LaunchConfiguration("policy_weights")
-    mechanism = LaunchConfiguration("mechanism")
-    return ParameterValue(PythonExpression([
-        f"'{TITLE}' + ('rule ", LaunchConfiguration("rule_version"), "' if '", weights,
-        "' == '' else '", weights, "'.rsplit('/', 1)[-1].rsplit('.', 1)[0])",
-        " + ('' if '", mechanism, "' == 'off' else ', ", mechanism, "')",
-    ]), value_type=str)
+    """Return the video's title as a string parameter."""
+    return ParameterValue(DeciderTitle(), value_type=str)
 
 
 def make_demo_gate(demo_actions):

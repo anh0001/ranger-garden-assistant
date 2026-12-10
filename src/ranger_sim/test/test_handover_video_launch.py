@@ -207,3 +207,25 @@ def test_the_launch_ends_with_the_episode_or_the_recorder(monkeypatch):
 
     assert ended_by == {"handover_baseline.py", "handover_withdrawal.py",
                         "handover_safety.py", "record_demo_video.py"}
+
+
+def test_the_title_takes_a_policy_path_with_a_quote_in_it(monkeypatch):
+    title = _recorder_parameters(
+        monkeypatch, rule_version="2", policy_weights="/home/o'brien/stage1_seed0.npz")["title"]
+
+    assert title.endswith("decider: stage1_seed0")
+
+
+def test_the_results_file_is_checked_before_anything_is_spawned(monkeypatch):
+    from launch.actions import OpaqueFunction
+
+    entities, _ = _split(monkeypatch)
+    check = next(i for i, e in enumerate(entities) if isinstance(e, OpaqueFunction))
+    first_spawn = next(i for i, e in enumerate(entities)
+                       if isinstance(e, Node) and e.node_executable == "create")
+    context = _context(**{**_defaults(entities),
+                          "results_file": str(STUDY_RESULTS / "episodes.csv")})
+
+    assert check < first_spawn
+    with pytest.raises(ValueError, match="results_file"):
+        entities[check].execute(context)
