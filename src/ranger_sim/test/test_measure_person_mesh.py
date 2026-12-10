@@ -147,3 +147,44 @@ def test_scan_slice_of_an_empty_plane_reports_no_points(figure):
                                 tolerance=0.08, spacing=0.01)
 
     assert report == {"points": 0, "unexplained": 0, "max_excess": None, "bounds": None}
+
+
+def test_scan_parameters_come_from_the_handover_config():
+    values = measure.scan_parameters()
+
+    assert set(values) == set(measure.SCAN_KEYS)
+    assert all(isinstance(value, float) and value > 0 for value in values.values())
+
+
+def test_scan_parameters_name_the_key_the_file_does_not_have(tmp_path):
+    config = tmp_path / "handover.yaml"
+    config.write_text("node:\n  ros__parameters:\n    person_leg_length: 0.45\n")
+
+    with pytest.raises(ValueError, match="person_torso_radius"):
+        measure.scan_parameters(config)
+
+
+def test_report_places_the_figure_on_the_stand_ins_seat(tmp_path):
+    result = measure.report(_write_obj(tmp_path), facing_yaw=0.0, scan_height=0.62)
+
+    assert result["triangles"] == 24
+    assert result["placed"]["seat_z"] == pytest.approx(measure.SEAT_HEIGHT_M, abs=1e-3)
+    assert result["placed"]["hip_rear_x"] == pytest.approx(-measure.TORSO_RADIUS_M, abs=1e-3)
+    assert result["visual_pose"][3:] == [0.0, 0.0, 0.0]
+    assert result["scan_plane"]["height"] == 0.62
+
+
+def test_main_prints_one_report_per_mesh(tmp_path, capsys):
+    mesh = _write_obj(tmp_path)
+
+    code = measure.main([str(mesh), "--facing-yaw", "0"])
+
+    assert code == 0
+    assert '"triangles": 24' in capsys.readouterr().out
+
+
+def test_main_reports_a_mesh_it_cannot_read(tmp_path, capsys):
+    code = measure.main([str(tmp_path / "missing.obj")])
+
+    assert code == 1
+    assert "measure_person_mesh:" in capsys.readouterr().err
