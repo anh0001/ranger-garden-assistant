@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
 from launch import LaunchContext
-from launch.actions import DeclareLaunchArgument, ExecuteProcess
+from launch.actions import DeclareLaunchArgument, EmitEvent, ExecuteProcess
 from launch.utilities import perform_substitutions
 from launch_ros.actions import Node
 import numpy as np
@@ -54,7 +54,8 @@ def _context(**overrides):
 def test_hand_world_puts_the_left_hand_ahead_and_to_the_left_of_the_person():
     hand = look.hand_world(PERSON_XY, 0.0, (0.40, 0.20, 0.80), "left")
 
-    assert hand == pytest.approx((0.904, -0.658, 0.80 - look.ODOM_Z_OFFSET_M))
+    # HAND_EXTENDED carries a world height (scripts/handover_person.py), used as it is.
+    assert hand == pytest.approx((0.904, -0.658, 0.80))
 
 
 def test_hand_world_mirrors_the_right_hand():
@@ -179,19 +180,19 @@ def test_spawn_arguments_rest_the_hand_on_its_side():
 
 
 def test_the_launch_starts_nothing_that_moves_the_robot():
-    actions = launch_file.look_actions(_context())
+    spawns, bridge, _tool = launch_file.look_processes(_context())
 
-    executables = {a.node_executable for a in actions if isinstance(a, Node)}
+    executables = {a.node_executable for a in (*spawns, bridge)}
     assert executables == {"create", "parameter_bridge"}
     assert not executables & MOVERS
 
 
 def test_the_launch_runs_the_look_tool_once_with_the_chosen_model_as_its_label():
-    actions = launch_file.look_actions(_context(person_model="person_visitor_male"))
+    _spawns, _bridge, tool = launch_file.look_processes(
+        _context(person_model="person_visitor_male"))
 
-    tools = [a for a in actions if isinstance(a, ExecuteProcess) and not isinstance(a, Node)]
-    assert len(tools) == 1
-    command = [perform_substitutions(LaunchContext(), part) for part in tools[0].cmd]
+    assert isinstance(tool, ExecuteProcess) and not isinstance(tool, Node)
+    command = [perform_substitutions(LaunchContext(), part) for part in tool.cmd]
     assert command[1].endswith("tools/person_look.py")
     assert command[command.index("--label") + 1] == "person_visitor_male"
     assert set(command[command.index("--cameras") + 1:][:3]) == {
@@ -201,3 +202,24 @@ def test_the_launch_runs_the_look_tool_once_with_the_chosen_model_as_its_label()
 def test_the_launch_refuses_an_unknown_person_model_before_it_spawns_anything():
     with pytest.raises(ValueError, match="somebody"):
         launch_file.look_actions(_context(person_model="somebody"))
+
+
+def test_the_launch_starts_one_spawn_and_holds_the_tool_until_the_models_exist():
+    # set_pose of a model that is not there yet is dropped without an error, so the
+    # tool may not start beside the spawns.
+    actions = launch_file.look_actions(_context())
+
+    started = [a for a in actions if isinstance(a, ExecuteProcess)]
+    assert sorted(a.node_executable for a in started) == ["create", "parameter_bridge"]
+
+
+def test_after_a_spawn_the_next_action_starts():
+    marker = object()
+
+    assert launch_file.then(marker)(SimpleNamespace(returncode=0), None) == [marker]
+
+
+def test_after_a_failed_spawn_the_launch_stops_instead_of_looking_at_nothing():
+    stop = launch_file.then(object())(SimpleNamespace(returncode=1), None)
+
+    assert len(stop) == 1 and isinstance(stop[0], EmitEvent)

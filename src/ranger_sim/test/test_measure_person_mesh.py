@@ -59,6 +59,22 @@ def test_load_obj_resolves_indices_counted_from_the_end(tmp_path):
     assert measure.load_obj(path).faces == ((0, 1, 2),)
 
 
+def test_load_obj_counts_back_from_the_vertices_read_so_far(tmp_path):
+    path = tmp_path / "two.obj"
+    path.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf -3 -2 -1\n"
+                    "v 5 0 0\nv 6 0 0\nv 5 1 0\nf -3 -2 -1\n")
+
+    assert measure.load_obj(path).faces == ((0, 1, 2), (3, 4, 5))
+
+
+def test_load_obj_rejects_a_vertex_line_that_is_cut_short(tmp_path):
+    path = tmp_path / "short.obj"
+    path.write_text("v 0 0\nf 1 1 1\n")
+
+    with pytest.raises(ValueError, match="short.obj"):
+        measure.load_obj(path)
+
+
 def test_load_obj_rejects_a_face_that_names_a_missing_vertex(tmp_path):
     path = tmp_path / "bad.obj"
     path.write_text("v 0 0 0\nv 1 0 0\nf 1 2 9\n")
