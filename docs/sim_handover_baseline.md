@@ -308,6 +308,35 @@ seed and `attempt` 1, both rows kept; nothing else is retried. A repetition
 seeds; both versions share them). It ends with a summary: bringup retries by
 reason, prefix failures by `failed_step`, retries that then delivered.
 
+### A video of one episode (illustration)
+
+`record_handover_video.launch.py` records one episode with the seated person to an MP4:
+the house's camera rig and `record_demo_video.py` (title, the baseline's log lines as
+captions, the wrist camera as an inset) around the person and the episode's nodes. It takes
+`handover_baseline.launch.py`'s arguments, with `execute` true by default, and the nodes that
+command the base or the arm start only after the first camera frame. Its row goes to
+`~/.ros/videos/handover_video_rows.csv` by default; a `results_file` that is empty or under
+`~/.ros/handover_results` is refused, so a video's row cannot land among the study's.
+
+```bash
+ros2 launch ranger_sim sim_bringup.launch.py headless:=true handover_gate:=true
+ros2 launch ranger_sim record_handover_video.launch.py rule_version:=2 \
+    facing_change:=0.8 facing_change_at:=13 output_path:=/tmp/handover.mp4
+# its wiring, without a simulator (not in CMakeLists.txt: run it directly)
+python3 -m pytest src/ranger_sim/test/test_handover_video_launch.py
+```
+
+Two videos recorded on 2026-12-10 on one hand-picked condition (a person facing 0 who turns
+0.8 rad 13 s after the robot left the table, left hand):
+[sim_handover_person_rule2_small_house.mp4](sim_handover_person_rule2_small_house.mp4)
+(rule version 2) and
+[sim_handover_person_policy_small_house.mp4](sim_handover_person_policy_small_house.mp4)
+(the Stage 1 policy, seed 0, under P-AM at 0.07). **They illustrate the set-up and are not a
+result:** one episode each, on the band where the policy does best, with a scripted person;
+nothing is to be read off them, their lengths included. The pre-stated note and the takes:
+`refine-logs/R054_VIDEO_NOTE.md`, `refine-logs/R054_ADDENDUM.md`. The older
+`sim_wbmpc_handover_small_house.mp4` (docs/sim_whole_body_mpc.md) has no person in it.
+
 ### Launch arguments (`handover_baseline.launch.py`)
 
 | Argument | Default | Meaning |
