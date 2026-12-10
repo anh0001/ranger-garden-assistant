@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<!--
+  A seated woman as the visible person of an ILLUSTRATION video: Gazebo Fuel
+  "FemaleVisitorSit" (OpenRobotics, CC BY 4.0; fetched by
+  tools/fetch_person_assets.py, see models/THIRD_PARTY_PERSON_ASSETS.md).
+  Not the person of the handover study: that is models/person_proxy.sdf, and
+  no run of the study used this model.
+
+  It keeps the stand-in's contract, so scripts/person_proxy.py can turn it:
+  the model is named person_proxy, its frame is on the floor under the torso
+  axis, +x is the facing, static, visual only (no collision: Fuel's own
+  model.sdf has one, which is why the mesh is shown directly here).
+
+  The visual pose is tools/measure_person_mesh.py's: the mesh faces -y as
+  shipped (yaw pi/2), its seat is at 0.4255 m (raised 9.5 mm to 0.435 m, so
+  the shoes end 5 mm above the floor) and the back of its hips is put 0.17 m
+  behind the axis, where the stand-in's torso cylinder ends. 3310 triangles.
+  The mesh has no skeleton: the arms stay on the handbag, and the hand that
+  takes the object is still the marker models/person_hand.sdf.
+
+  In the 2D scan's plane (z 0.62) the outline is the torso, the forearms and
+  the handbag, x -0.16 to 0.15: inside the scan check's capsule, but it does
+  not reach as far forward as the stand-in's lap box (x 0.17 to 0.45).
+-->
+<sdf version="1.8">
+  <model name="person_proxy">
+    <static>true</static>
+    <link name="link">
+      <visual name="body">
+        <pose>-0.0314 -0.0046 0.0095 0 0 1.5708</pose>
+        <geometry>
+          <mesh><uri>model://FemaleVisitorSit/meshes/FemaleVisitorSit.obj</uri></mesh>
+        </geometry>
+      </visual>
+    </link>
+  </model>
+</sdf>

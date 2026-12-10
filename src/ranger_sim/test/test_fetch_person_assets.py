@@ -128,7 +128,7 @@ def test_fetch_person_asks_for_the_pinned_url(tmp_path):
 def test_fetch_person_refuses_a_zip_with_another_digest(tmp_path):
     entry = _entry(_person_zip())
 
-    with pytest.raises(RuntimeError, match="sha256"):
+    with pytest.raises(ValueError, match="sha256"):  # fetch_sim_assets.verify_sha256
         fetch.fetch_person(entry, tmp_path, download=lambda url: b"tampered")
 
     assert not (tmp_path / "Sitter").exists()
@@ -146,7 +146,7 @@ def test_fetch_person_refuses_a_zip_without_the_mesh(tmp_path):
 def test_fetch_person_refuses_a_zip_that_writes_outside_its_directory(tmp_path):
     data = _zip({"../outside.txt": b"x", "meshes/Sitter.obj": b"v 0 0 0\n"})
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError, match="unsafe path"):  # fetch_sim_assets.safe_extract
         fetch.fetch_person(_entry(data), tmp_path / "target", download=lambda url: data)
 
     assert not (tmp_path / "outside.txt").exists()

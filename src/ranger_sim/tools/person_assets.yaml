@@ -1,0 +1,10 @@
+# Pinned seated-person models, fetched into models/third_party/ (git-ignored).
+# Run: python3 src/ranger_sim/tools/fetch_person_assets.py   (then rebuild ranger_sim)
+# Attribution: models/THIRD_PARTY_PERSON_ASSETS.md.
+# For illustration videos only; the handover study's person is models/person_proxy.sdf.
+target_dir: models/third_party        # relative to the ranger_sim package root
+people:   # Gazebo Fuel, CC BY 4.0; sha256 of the zip as downloaded on 2026-12-10
+  - {owner: OpenRobotics, name: FemaleVisitorSit, version: 2, wrapper: person_visitor_female,
+     sha256: 84d2a9c65c6e8841d9671e9cb871d2c3834ae303a0086d55f5d9e37a9579d1fd}
+  - {owner: OpenRobotics, name: MaleVisitorSit, version: 2, wrapper: person_visitor_male,
+     sha256: 7bba6117aa8b1de518801c9b14a66600026adc28e531f3e58b6c758ca10914d3}
