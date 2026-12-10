@@ -337,6 +337,42 @@ nothing is to be read off them, their lengths included. The pre-stated note and 
 `refine-logs/R054_VIDEO_NOTE.md`, `refine-logs/R054_ADDENDUM.md`. The older
 `sim_wbmpc_handover_small_house.mp4` (docs/sim_whole_body_mpc.md) has no person in it.
 
+### A body that looks like a person (illustration, 2026-12-10)
+
+The stand-in (`models/person_proxy.sdf`) is a cylinder and two boxes. Two seated figures from
+Gazebo Fuel can take its place in a video: `FemaleVisitorSit` and `MaleVisitorSit` (OpenRobotics,
+version 2, CC BY 4.0; credit in `models/THIRD_PARTY_PERSON_ASSETS.md`). They are fetched, not
+committed, and they have no skeleton: the arms do not move, so the hand marker still shows where
+the hand is.
+
+```bash
+python3 src/ranger_sim/tools/fetch_person_assets.py     # pinned by sha256, into models/third_party/
+colcon build --packages-select ranger_sim --symlink-install
+python3 src/ranger_sim/tools/measure_person_mesh.py \
+    src/ranger_sim/models/third_party/FemaleVisitorSit/meshes/FemaleVisitorSit.obj
+# stills of one body on the chair; starts no node that moves the robot
+ros2 launch ranger_sim sim_bringup.launch.py headless:=true handover_gate:=true launch_nav:=false
+ros2 launch ranger_sim person_look.launch.py person_model:=person_visitor_female
+python3 -m pytest src/ranger_sim/test/test_fetch_person_assets.py \
+    src/ranger_sim/test/test_measure_person_mesh.py \
+    src/ranger_sim/test/test_person_visitor_models.py src/ranger_sim/test/test_person_look.py
+```
+
+The wrappers `models/person_visitor_female/` and `person_visitor_male/` name the model
+`person_proxy` and put the seat and the back where the stand-in has them (seat 0.435 m, back at
+x -0.17), so `person_proxy.py` moves them as it moves the stand-in. `person_look.launch.py`
+(`person_model:=person_proxy|person_visitor_female|person_visitor_male`) saves three poses from
+three cameras to `~/.ros/videos/person_look/`, and one lidar reading per pose when one arrives.
+
+**The scan check does not see these bodies as it sees the stand-in.** At the scan's height
+(0.62 m) the stand-in has a lap box that reaches forward of the chair; the visitors have only a
+torso there (`measure_person_mesh.py`), and from the start pose the chair's side is in front of it. One reading each with the robot standing at its start pose and
+the person turned 0.8 rad: `handover_scan.classify` counts 13 person points for the stand-in and
+0 for `MaleVisitorSit`, with the person expected in both, and under `scan_min_points: 3` that is
+the scan check's "expected, too few person points". No point within 1.2 m of a visitor was counted
+as a stranger. Nobody has run an episode with these bodies; a video with one needs the scan check's
+mode fixed in its pre-stated note first.
+
 ### Launch arguments (`handover_baseline.launch.py`)
 
 | Argument | Default | Meaning |
