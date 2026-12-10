@@ -66,9 +66,10 @@ class SeatedFigure(NamedTuple):
     lowest_z: float
 
 
-def _vertex_index(token: str, count: int) -> int:
+def _vertex_index(token: str, count: int, read_so_far: int) -> int:
+    """Index from 0 of a face's vertex; a negative number counts back from the face's line."""
     number = int(token.split("/")[0])
-    index = number - 1 if number > 0 else count + number
+    index = number - 1 if number > 0 else read_so_far + number
     if number == 0 or not 0 <= index < count:
         raise ValueError(f"face names vertex {number}, the mesh has {count}")
     return index
@@ -77,17 +78,21 @@ def _vertex_index(token: str, count: int) -> int:
 def load_obj(path: Path) -> Mesh:
     """Read the vertices and faces of a Wavefront OBJ file; everything else is skipped."""
     vertices: list[Point3] = []
-    face_tokens: list[list[str]] = []
-    for line in Path(path).read_text().splitlines():
-        fields = line.split()
-        if not fields:
-            continue
-        if fields[0] == "v":
-            vertices.append((float(fields[1]), float(fields[2]), float(fields[3])))
-        elif fields[0] == "f":
-            face_tokens.append(fields[1:])
-    faces = tuple(tuple(_vertex_index(token, len(vertices)) for token in tokens)
-                  for tokens in face_tokens)
+    face_tokens: list[tuple[list[str], int]] = []
+    try:
+        for line in Path(path).read_text().splitlines():
+            fields = line.split()
+            if not fields:
+                continue
+            if fields[0] == "v":
+                vertices.append((float(fields[1]), float(fields[2]), float(fields[3])))
+            elif fields[0] == "f":
+                face_tokens.append((fields[1:], len(vertices)))
+        faces = tuple(tuple(_vertex_index(token, len(vertices), read_so_far)
+                            for token in tokens)
+                      for tokens, read_so_far in face_tokens)
+    except (IndexError, ValueError) as exc:
+        raise ValueError(f"{path}: {exc}") from exc
     return Mesh(tuple(vertices), faces)
 
 

@@ -25,6 +25,7 @@ a take of a video.
 import importlib.util
 from pathlib import Path
 import sys
+from typing import Callable
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -107,8 +108,8 @@ def spawn_arguments(world: str, rig_file: str, person_model: str,
     }
 
 
-def look_actions(context) -> list:
-    """Every action of the look, from the resolved launch arguments."""
+def look_processes(context) -> tuple[list[Node], Node, ExecuteProcess]:
+    """The spawns, the image bridge and the look tool, from the resolved launch arguments."""
     config = context.launch_configurations
     person_model = config["person_model"]
     person_xy = (float(config["person_x"]), float(config["person_y"]))
@@ -134,10 +135,34 @@ def look_actions(context) -> list:
              "--cameras", *[f"{name}={topic}" for name, topic in CAMERAS.items()]],
         output="screen",
     )
-    return [*spawns, bridge, tool,
-            RegisterEventHandler(OnProcessExit(target_action=tool, on_exit=[
-                EmitEvent(event=Shutdown(reason="person_look finished")),
-            ]))]
+    return spawns, bridge, tool
+
+
+def then(next_action) -> Callable:
+    """What follows a spawn: the next action, or the end of the launch when it failed."""
+    def on_exit(event, _context) -> list:
+        if event.returncode != 0:
+            return [EmitEvent(event=Shutdown(reason="a model of the look was not spawned"))]
+        return [next_action]
+    return on_exit
+
+
+def look_actions(context) -> list:
+    """The look, one spawn after the other, then the tool, then the end of the launch.
+
+    The tool starts only after every model is spawned: set_pose of a model that
+    does not exist yet is dropped without an error.
+    """
+    spawns, bridge, tool = look_processes(context)
+    chain = [*spawns, tool]
+    return [
+        bridge, chain[0],
+        *[RegisterEventHandler(OnProcessExit(target_action=done, on_exit=then(following)))
+          for done, following in zip(chain, chain[1:])],
+        RegisterEventHandler(OnProcessExit(target_action=tool, on_exit=[
+            EmitEvent(event=Shutdown(reason="person_look finished")),
+        ])),
+    ]
 
 
 def generate_launch_description():

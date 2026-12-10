@@ -56,7 +56,6 @@ def _load_script(name: str):
 _person = _load_script("handover_person")
 HAND_REST, HAND_EXTENDED = tuple(_person.HAND_REST), tuple(_person.HAND_EXTENDED)
 PERSON_XY = tuple(_person.PERSON_XY)
-ODOM_Z_OFFSET_M = _person.core.ODOM_Z_OFFSET_M
 
 
 class LookStep(NamedTuple):
@@ -66,13 +65,13 @@ class LookStep(NamedTuple):
 
 
 def hand_world(person_xy: Point2, yaw: float, offset: Sequence[float], hand_side: str) -> Point3:
-    """World position of the hand: `offset` is forward, to the hand's side, odom z."""
+    """World position of the hand: `offset` is forward, to the hand's side, world z."""
     if hand_side not in HAND_SIDES:
         raise ValueError(f"hand_side must be one of {sorted(HAND_SIDES)}, got {hand_side!r}")
     forward, lateral = offset[0], offset[1] * HAND_SIDES[hand_side]
     return (person_xy[0] + forward * math.cos(yaw) - lateral * math.sin(yaw),
             person_xy[1] + forward * math.sin(yaw) + lateral * math.cos(yaw),
-            offset[2] - ODOM_Z_OFFSET_M)
+            offset[2])
 
 
 def look_steps(person_xy: Point2, turn: float, hand_side: str) -> tuple[LookStep, ...]:
@@ -194,6 +193,9 @@ def run(args: argparse.Namespace) -> int:
                 path = args.output_dir / f"{args.label}_{step.label}_scan.json"
                 path.write_text(json.dumps(scan_record(scan.message)))
                 node.get_logger().info(f"saved {path}")
+            else:
+                node.get_logger().warning(f"{step.label}: no scan on {args.scan_topic} "
+                                          "since the pose was set, none saved")
     except RuntimeError as exc:
         node.get_logger().error(str(exc))
         return 1
