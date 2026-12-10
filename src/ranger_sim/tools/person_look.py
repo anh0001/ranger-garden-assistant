@@ -38,6 +38,7 @@ PERSON_MODEL, HAND_MODEL = "person_proxy", "person_hand"  # launch/handover_comm
 DEFAULT_TURN_RAD = 0.8  # the facing change of the R054 videos
 SETTLE_SEC = 1.5        # wall time between a pose request and the frames kept
 STEP_TIMEOUT_SEC = 60.0
+SCAN_WAIT_SEC = 5.0  # for a lidar reading newer than the pose, after the frames
 SERVICE_TIMEOUT_SEC = 120.0  # the bringup starts paused and unpauses late
 RGB_CHANNELS = 3
 
@@ -189,13 +190,13 @@ def run(args: argparse.Namespace) -> int:
                 if not cv2.imwrite(str(path), image_to_bgr(latest.message)):
                     raise RuntimeError(f"could not write {path}")
                 node.get_logger().info(f"saved {path}")
-            if scan.at > kept_after:
+            if _spin_until(node, lambda: scan.at > kept_after, SCAN_WAIT_SEC):
                 path = args.output_dir / f"{args.label}_{step.label}_scan.json"
                 path.write_text(json.dumps(scan_record(scan.message)))
                 node.get_logger().info(f"saved {path}")
             else:
-                node.get_logger().warning(f"{step.label}: no scan on {args.scan_topic} "
-                                          "since the pose was set, none saved")
+                node.get_logger().warning(f"{step.label}: no scan on {args.scan_topic} within "
+                                          f"{SCAN_WAIT_SEC:.0f} s of the frames, none saved")
     except RuntimeError as exc:
         node.get_logger().error(str(exc))
         return 1

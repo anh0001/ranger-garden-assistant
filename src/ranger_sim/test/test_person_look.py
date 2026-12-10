@@ -205,7 +205,7 @@ def test_the_launch_refuses_an_unknown_person_model_before_it_spawns_anything():
 
 
 def test_the_launch_starts_one_spawn_and_holds_the_tool_until_the_models_exist():
-    # set_pose of a model that is not there yet is dropped without an error, so the
+    # set_pose of a model that is not there yet may be dropped without an error, so the
     # tool may not start beside the spawns.
     actions = launch_file.look_actions(_context())
 

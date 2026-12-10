@@ -151,7 +151,7 @@ def look_actions(context) -> list:
     """The look, one spawn after the other, then the tool, then the end of the launch.
 
     The tool starts only after every model is spawned: set_pose of a model that
-    does not exist yet is dropped without an error.
+    does not exist yet may be dropped without an error (not tried here).
     """
     spawns, bridge, tool = look_processes(context)
     chain = [*spawns, tool]
