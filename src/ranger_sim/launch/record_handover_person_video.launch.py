@@ -149,11 +149,16 @@ common.person_spawns = person_spawns
 
 
 def generate_launch_description():
+    entities = list(video.generate_launch_description().entities)
+    # The checks read the other launch's arguments, so they go after the last of them.
+    after_arguments = 1 + max(i for i, entity in enumerate(entities)
+                              if isinstance(entity, DeclareLaunchArgument))
     return LaunchDescription([
         DeclareLaunchArgument(
             "person_model", default_value=DEFAULT_PERSON_MODEL,
             description=f"Body shown for the person: {', '.join(sorted(look.PERSON_MODELS))}"),
+        *entities[:after_arguments],
         OpaqueFunction(function=_check_person_model),
         OpaqueFunction(function=_check_title),
-        *video.generate_launch_description().entities,
+        *entities[after_arguments:],
     ])

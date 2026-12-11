@@ -135,13 +135,11 @@ def test_the_launch_runs_in_its_own_order_with_only_the_take_s_arguments(monkeyp
                       person_model="person_visitor_female",
                       results_file=str(tmp_path / "rows.csv"),
                       output_path=str(tmp_path / "take.mp4"))
-    nodes = [e for e in [*entities, *gated] if isinstance(e, Node)]
+    body = _spawns(entities, context)["person_proxy"]
 
-    assert "person_visitor_female/model.sdf" in _spawns(entities, context)["person_proxy"][
-        _spawns(entities, context)["person_proxy"].index("-file") + 1]
+    assert body[body.index("-file") + 1].endswith("person_visitor_female/model.sdf")
     assert _evaluated(_recorder(entities), context)["title"].endswith("decider: rule 2")
-    for node in nodes:
-        [perform_substitutions(context, list(arg)) for arg in node.cmd]
+    for node in (e for e in [*entities, *gated] if isinstance(e, Node)):
         _evaluated(node, context)
 
 
