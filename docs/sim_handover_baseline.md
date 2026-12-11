@@ -379,8 +379,27 @@ offline (2026-12-11) every point of either mesh's cut at 0.61, 0.62 and 0.63 m, 
 0.4 and 0.8 rad, seen from seven base poses of the rule 2 video take and with the range moved
 1 cm either way, came out as person or static, none as a stranger (occlusion ignored). What the
 lidar returns from in front of the person, where the robot stands for the handover, was not
-read. Nobody has run an episode with these bodies; a video with one needs the scan check's mode
-fixed in its pre-stated note first.
+read. The readings and the two scripts behind these numbers are in
+`refine-logs/R055_person_video/` (checksummed).
+
+**A video episode with one of these bodies (R055, 2026-12-11): not recorded yet.**
+`launch/record_handover_person_video.launch.py` is `record_handover_video.launch.py`'s launch
+with the body's file (`person_model`, default `person_visitor_female`) and the title changed;
+`test/test_handover_person_video_launch.py` compares the two launches. Run it by its path
+(it is not installed until `ranger_sim` is rebuilt):
+
+```bash
+ros2 launch src/ranger_sim/launch/record_handover_person_video.launch.py rule_version:=2 \
+    person_model:=person_visitor_female output_path:=/tmp/handover_person.mp4
+```
+
+`refine-logs/R055_PERSON_VIDEO_NOTE.md` fixed one video before any take (rule 2, R054's
+condition and seed, `scan_check:=enforce`, at most four takes, a criterion for showing it).
+All four takes ended in technical failures and none got past the pick
+(`refine-logs/R055_ADDENDUM.md`): a defect of the new launch (fixed), two bringup failures and
+one slow base of the pick. So an episode with these bodies has still not been seen through a
+delivery, and what the scan check logs once the person has turned is unread. More takes need
+the user's word.
 
 `person_look.launch.py` finds its tool in the source tree through the launch file's symlink, so
 it needs a `--symlink-install` build (`tools/` is not installed).
