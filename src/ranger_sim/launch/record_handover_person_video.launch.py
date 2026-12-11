@@ -56,15 +56,40 @@ look = _load_sibling("person_look.launch")
 common = video.common
 
 DEFAULT_PERSON_MODEL = "person_visitor_female"
-# One line of at most 1248 px in the recorder's font (the test measures it).
+# The decider's name follows; the whole must fit one line (check_title).
 TITLE = "Simulation, illustration: scripted person, no human response measured  |  decider: "
+# How scripts/record_demo_video.py draws the title: once, from x 16 of a 1280 px
+# frame, in this font, and never cut (the test compares with its text_width).
+TITLE_SCALE = 0.72
+TITLE_THICKNESS = 2
+TITLE_MAX_PX = 1280 - 2 * 16
 MODEL_URI = "model://"
 FETCHED_DIR = "third_party"
 
 
+def title_width(title: str) -> int:
+    """Width in pixels of the title as the recorder draws it."""
+    import cv2  # only the recorder's machine needs it; not for --show-args
+
+    return cv2.getTextSize(title, cv2.FONT_HERSHEY_SIMPLEX, TITLE_SCALE, TITLE_THICKNESS)[0][0]
+
+
+def check_title(title: str) -> str:
+    """Return the title; ValueError if the recorder would draw it past the frame's edge."""
+    width = title_width(title)
+    if width > TITLE_MAX_PX:
+        raise ValueError(f"the title is {width} px wide and the frame holds {TITLE_MAX_PX}: "
+                         f"give the policy's file a shorter name ({title!r})")
+    return title
+
+
+def _check_title(context: LaunchContext) -> None:
+    check_title(video.DeciderTitle().perform(context))
+
+
 def fetched_meshes(wrapper: Path) -> list[Path]:
     """The fetched files a body's SDF shows (its model:// URIs), where the fetch puts them."""
-    uris = [element.text.strip() for element in ElementTree.parse(wrapper).iter("uri")]
+    uris = [(element.text or "").strip() for element in ElementTree.parse(wrapper).iter("uri")]
     return [look._models_dir() / FETCHED_DIR / uri[len(MODEL_URI):]
             for uri in uris if uri.startswith(MODEL_URI)]
 
@@ -129,5 +154,6 @@ def generate_launch_description():
             "person_model", default_value=DEFAULT_PERSON_MODEL,
             description=f"Body shown for the person: {', '.join(sorted(look.PERSON_MODELS))}"),
         OpaqueFunction(function=_check_person_model),
+        OpaqueFunction(function=_check_title),
         *video.generate_launch_description().entities,
     ])
