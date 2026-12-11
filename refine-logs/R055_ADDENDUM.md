@@ -32,7 +32,9 @@ above before anything was spawned: no model, no node that moves the robot, no ro
 
 The checks the note allowed before take 1 (unit tests, the printed description) did not show
 it: the tests gave the checks a context in which every default was already set, and printing
-a description does not run it. A reviewer's read of the file did not show it either.
+a description does not run it. The title check itself was never reviewed: the reviewer read
+commit `e0155fe`, which had no such check, and the check was added afterwards, in `85043af`, in
+answer to that review. So the defect came in after the review and went into take 1 unread.
 
 Fix, as the note provides ("a new commit named in the addendum"):
 
@@ -57,7 +59,11 @@ The recording launch was not started in either, so no person model existed in th
   retries.
 
 Two of the day's five bringups failed (takes 2 and 4; takes 1 and 3 and the check below came
-up). R054's three takes had none. The cause was not looked for.
+up). R054's three takes had none. The cause was not looked for, but the rate is not new: the
+guide records first bringups failing in 70 of 225 and 42 of 132 attempts of two earlier stages
+(about 0.3), with these same signatures. The note counted a failed bringup as a take; at that
+rate four takes was a small allowance, and that is a weakness of the note's take rule, written
+by the assistant, not a finding about the body.
 
 ### Take 3: the slow base of the pick
 
@@ -73,7 +79,9 @@ That is the study's known prefix failure ("The slow base of the pick" in the gui
 stops 0.156 m into the 0.385 m leg with the safety layer reporting OK and no speed scale. It
 was first seen in Stage 0 and recurred in later stages, always with the stand-in (no other
 body existed then), and the study's runner retries it. One episode cannot show that the new
-body plays no part; nothing in the log points to it.
+body plays no part; nothing in the log points to it. Take 3 ran in ROS domain 63 about half a
+minute after the bringup check below was stopped in that same domain; whether that bears on
+its slow base is unknown.
 
 The scan check logged two lines in this take, and no stop: `START -> STALE`, then
 `STALE -> BLIND (person 1, strangers 11 [0 near the person, box None], near 0, static 66, own 0,
@@ -129,3 +137,11 @@ The row is no part of the handover study and enters no table, figure or ledger s
 - The note's limit of four takes is spent. More takes need the user's word; if given, it is
   recorded in a further dated addendum, and the note's condition, take rule and display
   criterion stay as written.
+
+## Corrections to this addendum, 2026-12-11 (same day, a second commit)
+
+The first committed text (`da86a4a`) said of take 1's defect that "a reviewer's read of the
+file did not show it either". That was wrong and is replaced above: the check with the defect
+was added after the review. Added in the same commit: the guide's recorded bringup failure
+rate with what it means for the take rule, and the line on take 3 and the bringup check
+sharing a domain.
