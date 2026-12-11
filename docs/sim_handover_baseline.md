@@ -370,12 +370,17 @@ chair; the visitors have only a torso there (`measure_person_mesh.py`), and from
 the chair's side is in front of it. One reading per body with the robot standing at its start
 pose and the person turned 0.8 rad: `handover_scan.classify` counts 13 person points for the
 stand-in and 0 for each visitor, with the person expected in all three, and under
-`scan_min_points: 3` that is the scan check's "expected, too few person points". No point within
-1.2 m of a visitor was counted as a stranger. What the lidar returns from in front of the
-person, where the robot stands for the handover, was not read: the mesh's cut at that height
-lies inside the check's capsule, so it may well count as the person there, and nobody has tried.
-Nobody has run an episode with these bodies; a video with one needs the scan check's mode fixed
-in its pre-stated note first.
+`scan_min_points: 3` that is the scan check's "expected, too few person points". That condition
+is reported and is not a stop (`handover_scan.py`: only an unexplained point inside the stop
+distance, strangers where no person is measured, and a stale scan stop the base); what it
+withholds is agreement, which under `enforce` is needed only to end a hold after the measured
+body jumped. No point within 1.2 m of a visitor was counted as a stranger in those readings, and
+offline (2026-12-11) every point of either mesh's cut at 0.61, 0.62 and 0.63 m, at facings 0,
+0.4 and 0.8 rad, seen from seven base poses of the rule 2 video take and with the range moved
+1 cm either way, came out as person or static, none as a stranger (occlusion ignored). What the
+lidar returns from in front of the person, where the robot stands for the handover, was not
+read. Nobody has run an episode with these bodies; a video with one needs the scan check's mode
+fixed in its pre-stated note first.
 
 `person_look.launch.py` finds its tool in the source tree through the launch file's symlink, so
 it needs a `--symlink-install` build (`tools/` is not installed).
