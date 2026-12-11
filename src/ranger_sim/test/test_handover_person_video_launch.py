@@ -213,10 +213,67 @@ def test_the_title_names_a_policy_and_its_mechanism(monkeypatch):
     assert title.endswith("decider: stage1_seed0, P-AM")
 
 
-def test_the_other_launchs_title_is_left_as_it_is():
-    _module()
+def test_the_two_differences_are_set_on_a_private_copy_only():
+    import sys
 
-    assert _stand_in_module().TITLE.startswith("Ranger Mini 3.0 + PiPER")
+    before = set(sys.modules)
+    module = _module()
+    fresh = _stand_in_module()
+
+    assert module.video.TITLE != fresh.TITLE
+    assert module.video.common.person_spawns is module.person_spawns
+    assert fresh.common.person_spawns.__module__ == "handover_common"
+    assert fresh.TITLE.startswith("Ranger Mini 3.0 + PiPER")
+    assert not {name for name in set(sys.modules) - before
+                if "handover" in name or "person_look" in name}
+
+
+def test_the_title_width_is_the_recorders(monkeypatch):
+    title = _title(monkeypatch, rule_version="2")
+
+    assert _module().title_width(title) == _text_width(title)
+
+
+def test_a_title_wider_than_the_frame_is_refused_before_anything_is_spawned(monkeypatch):
+    entities, _ = _person(monkeypatch)
+    first_spawn = next(i for i, e in enumerate(entities)
+                       if isinstance(e, Node) and e.node_executable == "create")
+    checks = [e for e in entities[:first_spawn] if isinstance(e, OpaqueFunction)]
+    context = _context(**{**_defaults(entities), "rule_version": "2",
+                          "policy_weights": f"/some/where/{'W' * 38}.npz"})
+
+    with pytest.raises(ValueError, match="title"):
+        for check in checks:
+            check.execute(context)
+
+
+def test_the_titles_of_the_study_s_deciders_pass_the_check(monkeypatch):
+    entities, _ = _person(monkeypatch)
+    checks = [e for e in entities if isinstance(e, OpaqueFunction)]
+    context = _context(**{**_defaults(entities), "rule_version": "2", "mechanism": "P-AM",
+                          "policy_weights": "/some/where/stage1b_seed2.npz",
+                          "results_file": "/tmp/rows.csv"})
+
+    for check in checks:
+        check.execute(context)
+
+
+def test_every_node_gets_the_other_launchs_parameters(monkeypatch):
+    def parameters(nodes, context):
+        return {n.node_executable: _evaluated(n, context) for n in nodes
+                if isinstance(n, Node) and n.node_executable not in
+                ("create", "record_demo_video.py", "parameter_bridge")}
+
+    person, person_gated = _person(monkeypatch)
+    stand_in, stand_in_gated = _stand_in(monkeypatch)
+    context = _context(**_defaults(person))
+
+    ours = parameters([*person, *person_gated], context)
+    theirs = parameters([*stand_in, *stand_in_gated], context)
+
+    assert set(ours) == MOVERS | {"person_proxy.py", "handover_safety.py",
+                                  "handover_recorder.py"}
+    assert ours == theirs
 
 
 def test_an_unknown_body_is_refused_before_anything_is_spawned(monkeypatch):
@@ -266,6 +323,13 @@ def test_a_body_whose_mesh_is_there_is_accepted(monkeypatch, tmp_path):
     monkeypatch.setattr(module.look, "_models_dir", lambda: tmp_path)
 
     assert module.check_person_model("person_visitor_female") == wrapper
+
+
+def test_a_body_with_an_empty_uri_names_no_fetched_mesh(tmp_path):
+    wrapper = tmp_path / "model.sdf"
+    wrapper.write_text(WRAPPER_SDF.format(uri=""))
+
+    assert _module().fetched_meshes(wrapper) == []
 
 
 def test_the_stand_in_needs_no_fetched_mesh():
