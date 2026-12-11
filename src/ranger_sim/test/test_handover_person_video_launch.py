@@ -119,6 +119,43 @@ def _text_width(text):
     return recorder.text_width(text, TITLE_SCALE)
 
 
+def _walked(entities, **command_line):
+    """The context after the arguments and checks ran in the launch's own order."""
+    context = _context(**command_line)
+    for entity in entities:
+        if isinstance(entity, (DeclareLaunchArgument, OpaqueFunction)):
+            entity.execute(context)
+    return context
+
+
+def test_the_launch_runs_in_its_own_order_with_only_the_take_s_arguments(monkeypatch, tmp_path):
+    entities, gated = _person(monkeypatch)
+
+    context = _walked(entities, rule_version="2", mechanism="off",
+                      person_model="person_visitor_female",
+                      results_file=str(tmp_path / "rows.csv"),
+                      output_path=str(tmp_path / "take.mp4"))
+    nodes = [e for e in [*entities, *gated] if isinstance(e, Node)]
+
+    assert "person_visitor_female/model.sdf" in _spawns(entities, context)["person_proxy"][
+        _spawns(entities, context)["person_proxy"].index("-file") + 1]
+    assert _evaluated(_recorder(entities), context)["title"].endswith("decider: rule 2")
+    for node in nodes:
+        [perform_substitutions(context, list(arg)) for arg in node.cmd]
+        _evaluated(node, context)
+
+
+def test_every_check_comes_after_every_argument_and_before_any_spawn(monkeypatch):
+    entities, _ = _person(monkeypatch)
+    kinds = [type(e) for e in entities]
+    last_argument = max(i for i, k in enumerate(kinds) if k is DeclareLaunchArgument)
+    first_node = next(i for i, e in enumerate(entities) if isinstance(e, Node))
+    checks = [i for i, k in enumerate(kinds) if k is OpaqueFunction]
+
+    assert len(checks) == 3
+    assert all(last_argument < i < first_node for i in checks)
+
+
 def test_the_launch_takes_the_other_launchs_arguments_and_the_body(monkeypatch):
     person = _defaults(_person(monkeypatch)[0])
     stand_in = _defaults(_stand_in(monkeypatch)[0])
