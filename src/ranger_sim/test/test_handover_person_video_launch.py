@@ -185,7 +185,7 @@ def test_the_recorder_differs_from_the_other_launchs_only_by_the_title(monkeypat
 def test_the_title_says_what_the_video_is_and_names_the_decider(monkeypatch):
     title = _title(monkeypatch, rule_version="2")
 
-    assert title.startswith("Simulated handover, illustration")
+    assert title.startswith("Simulation, illustration")
     assert "scripted person, no human response measured" in title
     assert title.endswith("decider: rule 2")
 
